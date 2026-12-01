@@ -1,0 +1,9 @@
+{
+  "regions": ["iad1"],
+  "rewrites": [
+    { "source": "/", "destination": "/api/index" },
+    { "source": "/login", "destination": "/api/login" },
+    { "source": "/auth/callback", "destination": "/api/callback" },
+    { "source": "/agent/step", "destination": "/api/step" }
+  ]
+}
