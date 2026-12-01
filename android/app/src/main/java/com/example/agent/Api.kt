@@ -6,7 +6,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
 object Api {
-    const val BASE_URL = "https://your-domain.ru"   // TODO: ваш адрес сервера
+    const val BASE_URL = "https://ghosteyes-green.vercel.app"
     private val http = OkHttpClient.Builder().readTimeout(java.time.Duration.ofSeconds(60)).build()
 
     fun step(jwt: String, body: JSONObject): JSONObject {
