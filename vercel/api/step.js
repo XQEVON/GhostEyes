@@ -46,25 +46,37 @@ const DIRECT = ['alarm', 'timer', 'torch', 'volume', 'web_search', 'navigate', '
 
 module.exports = async (req, res) => {
   if (req.method !== 'POST') return res.status(405).end();
-  if (!verify((req.headers.authorization || '').replace('Bearer ', ''), process.env.JWT_SECRET)) {
-    return res.status(401).send('unauthorized');
+  const who = verify((req.headers.authorization || '').replace('Bearer ', ''), process.env.JWT_SECRET);
+  if (!who) return res.status(401).send('unauthorized');
+  // Ключ ИИ: личный ключ пользователя (у каждого свой лимит) или общий ключ — только для тех, кого вы разрешили
+  const own = String(req.headers['x-gemini-key'] || '').trim();
+  const allowed = (process.env.ALLOWED_YANDEX_LOGINS || '').split(',').map((x) => x.trim());
+  const key = own || (allowed.includes(who.sub) ? process.env.GEMINI_API_KEY : '');
+  if (!key) {
+    return res.status(200).json({ action: 'done', args: { summary: 'Нужен свой ключ ИИ: открой Инструменты → Ключ ИИ' } });
   }
   const body = req.body || {};
-  res.status(200).json(body.phase === 'route' ? await route(body) : await step(body));
+  res.status(200).json(body.phase === 'route' ? await route(body, key) : await step(body, key));
 };
 
-async function gemini(system, parts, maxTokens) {
+async function gemini(system, parts, maxTokens, key) {
   const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+  const send = () => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts }],
       generationConfig: { maxOutputTokens: maxTokens, responseMimeType: 'application/json' },
     }),
   });
+  let r = await send();
+  if (r.status === 429) {                       // лимит в минуту: подождать и повторить один раз
+    await new Promise((ok) => setTimeout(ok, 3000));
+    r = await send();
+  }
   if (!r.ok) {
+    if (r.status === 429) throw new Error('Лимит ИИ сейчас исчерпан: подожди минуту или добавь свой ключ (Инструменты → Ключ ИИ)');
     const err = (await r.text()).replace(/\s+/g, ' ').slice(0, 160);
     throw new Error(`Gemini ${r.status}: ${err}`);
   }
@@ -77,9 +89,9 @@ const parse = (raw) => {
 };
 
 // Шаг 1: ответить прямо в чате или управлять телефоном?
-async function route(s) {
+async function route(s, key) {
   try {
-    const a = parse(await gemini(ROUTE_SYSTEM, [{ text: `Request: ${s.task}` }], 2048));
+    const a = parse(await gemini(ROUTE_SYSTEM, [{ text: `Request: ${s.task}` }], 2048, key));
     if (a.mode === 'chat' && a.answer) return { action: 'answer', args: { text: String(a.answer) } };
   } catch (e) {
     return { action: 'done', args: { summary: String(e.message || e).slice(0, 160) } };
@@ -90,7 +102,7 @@ async function route(s) {
 const clamp = (v) => Math.max(0, Math.min(1000, Number(v)));
 
 // Шаг 2: один шаг управления телефоном
-async function step(s) {
+async function step(s, key) {
   const uiList = s.ui || [];
   const ui = uiList.map((e) => `[${e.i}] ${e.k} "${e.t}"`).join('\n') || '(empty screen)';
   const hist = (s.history || []).slice(-10).map((h, i) => `${i + 1}. ${h}`).join('\n') || '(none)';
@@ -101,7 +113,7 @@ async function step(s) {
   parts.push({ text: user });
   let raw = '';
   try {
-    raw = await gemini(SYSTEM, parts, 1024);
+    raw = await gemini(SYSTEM, parts, 1024, key);
   } catch (e) {
     return { action: 'done', args: { summary: String(e.message || e).slice(0, 160) } };
   }
