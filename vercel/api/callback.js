@@ -20,7 +20,7 @@ module.exports = async (req, res) => {
     headers: { Authorization: 'OAuth ' + t.access_token },
   })).json();
   const allowed = (process.env.ALLOWED_YANDEX_LOGINS || '').split(',').map((x) => x.trim());
-  if (!allowed.includes(info.login)) {
+  if (!allowed.includes(info.login) && process.env.OPEN_SIGNUP !== '1') {
     res.statusCode = 403;
     return res.end('not allowed');
   }
