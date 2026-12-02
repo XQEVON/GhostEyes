@@ -67,6 +67,9 @@ class AgentService : AccessibilityService() {
         return super.onUnbind(i)
     }
 
+    /** Личный ключ ИИ пользователя (Инструменты → Ключ ИИ) */
+    private fun geminiKey(): String = getSharedPreferences("ghosteyes", MODE_PRIVATE).getString("gemkey", "").orEmpty()
+
     private fun speak(t: String) { if (ttsReady && t.isNotBlank()) tts?.speak(t.take(1500), TextToSpeech.QUEUE_FLUSH, null, "ge") }
 
     fun stop() {
@@ -108,7 +111,7 @@ class AgentService : AccessibilityService() {
             var waits = 0
             if (goHome) {
                 // Сначала решаем: можно ли просто ответить в чате (текст, пример, перевод) или нужно управлять телефоном
-                val route = try { withContext(Dispatchers.IO) { Api.step(jwt, JSONObject().put("task", task).put("phase", "route")) } }
+                val route = try { withContext(Dispatchers.IO) { Api.step(jwt, JSONObject().put("task", task).put("phase", "route"), geminiKey()) } }
                             catch (e: Exception) { onStatus("Ошибка: ${e.message}"); return@launch }
                 if (route.optString("action") == "answer") {
                     val text = route.optJSONObject("args")?.optString("text").orEmpty()
@@ -132,7 +135,7 @@ class AgentService : AccessibilityService() {
                 val body = JSONObject().put("task", curTask).put("current_app", pkg ?: "")
                     .put("history", JSONArray(history)).put("ui", ui)
                 if (shot != null) body.put("screenshot_b64", encode(shot))
-                val res = try { withContext(Dispatchers.IO) { Api.step(jwt, body) } }
+                val res = try { withContext(Dispatchers.IO) { Api.step(jwt, body, geminiKey()) } }
                           catch (e: Exception) { onStatus("Ошибка: ${e.message}"); return@launch }
                 val a = res.getString("action"); val args = res.getJSONObject("args")
                 val el = els.firstOrNull { it.id == args.optInt("id", -1) }
