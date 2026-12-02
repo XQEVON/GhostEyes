@@ -19,7 +19,7 @@ import org.json.JSONArray
 private const val MATCH = -1
 private const val WRAP = -2
 
-/** Раздел «Инструменты»: калькулятор, заметки, таймер, будильник, фонарик, громкость, состояние телефона. */
+/** Раздел «Инструменты»: калькулятор, заметки, таймер, будильник, фонарик, громкость, состояние телефона, ключ ИИ. */
 class Tools(
     private val a: AppCompatActivity,
     private val light: Boolean,
@@ -73,7 +73,8 @@ class Tools(
             },
             Item(R.drawable.ic_torch, "Фонарик") { toast(Actions.torchToggle(a)) },
             Item(R.drawable.ic_volume, "Громкость") { volume() },
-            Item(R.drawable.ic_info, "Состояние") { info() }
+            Item(R.drawable.ic_info, "Состояние") { info() },
+            Item(R.drawable.ic_key, "Ключ ИИ") { keyPage() }
         )
         val grid = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
         items.chunked(2).forEach { pair ->
@@ -191,6 +192,40 @@ class Tools(
             body.addView(b, lp(MATCH, a.dp(56)).apply { topMargin = a.dp(8) })
         }
         show(page("Громкость", { home() }, body))
+    }
+
+    /** Личный ключ Gemini: у каждого человека свой лимит ИИ, независимо от других */
+    private fun keyPage() {
+        val prefs = a.getSharedPreferences("ghosteyes", Context.MODE_PRIVATE)
+        val dim = Color.argb(130, if (light) 0 else 255, if (light) 0 else 255, if (light) 0 else 255)
+        val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+        val state = lbl("", 15f).apply { alpha = 0.8f }
+        fun refresh() {
+            state.text = if (prefs.getString("gemkey", "").isNullOrBlank()) "Сейчас: общий ключ (если админ разрешил)" else "Сейчас: твой личный ключ"
+        }
+        refresh()
+        body.addView(lbl("У каждого человека свой лимит ИИ. Получи бесплатный ключ на aistudio.google.com (кнопка Get API key) и вставь сюда.", 15f))
+        body.addView(state, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
+        val input = EditText(a).apply {
+            hint = "Ключ ИИ"; setHintTextColor(dim); setTextColor(fg)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12))
+            setText(prefs.getString("gemkey", ""))
+        }
+        Glass.style(input, light, 22, false)
+        body.addView(input, lp(MATCH, WRAP).apply { topMargin = a.dp(12) })
+        val save = Glass.button(a, "Сохранить", light)
+        save.setOnClickListener {
+            prefs.edit().putString("gemkey", input.text.toString().trim()).apply()
+            refresh(); toast("Сохранено")
+        }
+        body.addView(save, lp(MATCH, a.dp(52)).apply { topMargin = a.dp(12) })
+        val clear = Glass.button(a, "Удалить ключ", light)
+        clear.setOnClickListener {
+            prefs.edit().remove("gemkey").apply(); input.setText(""); refresh(); toast("Удалено")
+        }
+        body.addView(clear, lp(MATCH, a.dp(52)).apply { topMargin = a.dp(8) })
+        show(page("Ключ ИИ", { home() }, ScrollView(a).apply { addView(body) }))
     }
 
     private fun info() {
