@@ -31,6 +31,7 @@ fun statusText(s: String): String {
             "calc" -> "Считаю"
             "copy" -> "Копирую"
             "info" -> "Смотрю состояние телефона"
+            "uninstall" -> "Удаляю ${a.optString("name")}"
             else -> s
         }
     } catch (e: Exception) { s }
