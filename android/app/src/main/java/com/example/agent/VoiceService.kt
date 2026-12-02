@@ -82,7 +82,7 @@ class VoiceService : Service() {
     private fun handle(text: String) {
         val svc = AgentService.instance ?: return
         val t = text.lowercase()
-        if (svc.isRunning) {                       // пока агент работает, слушаем только «стоп»
+        if (svc.isRunning) {                       // пока агент работает — слушаем только «стоп»
             if (STOP.any { t.contains(it) }) svc.stop()
             return
         }
@@ -90,7 +90,7 @@ class VoiceService : Service() {
         val w = WAKE.firstOrNull { t.contains(it) } ?: return
         val rest = text.substring(t.indexOf(w) + w.length).trim(' ', ',', '.', '!')
         if (rest.length >= 3) runTask(rest)        // «Ghost Eyes, открой Телеграм…» одной фразой
-        else {                                     // просто «Ghost Eyes»: ждём команду
+        else {                                     // просто «Ghost Eyes» — ждём команду
             awaiting = true
             svc.island?.set("🎙 Слушаю…", 220, pulsing = true)
             h.postDelayed(endAwait, 8000)
@@ -101,6 +101,6 @@ class VoiceService : Service() {
         val svc = AgentService.instance ?: return
         val jwt = getSharedPreferences("ghosteyes", MODE_PRIVATE).getString("jwt", null)
         if (jwt == null) { svc.island?.flash("Войди в GhostEyes", 220, 3000); return }
-        svc.run(task, jwt) {}
+        svc.run(task, jwt, voice = true)
     }
 }
