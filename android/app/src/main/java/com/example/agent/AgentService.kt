@@ -3,8 +3,10 @@ package com.example.agent
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
@@ -171,6 +173,7 @@ class AgentService : AccessibilityService() {
                     "dial" -> history += "(" + Actions.dial(this@AgentService, args.optString("number")) + ")"
                     "copy" -> history += "(" + Actions.copy(this@AgentService, args.optString("text")) + ")"
                     "info" -> history += "(" + Actions.info(this@AgentService) + ")"
+                    "uninstall" -> history += "(" + uninstall(args.optString("name")) + ")"
                     "done" -> {
                         val summary = args.optString("summary")
                         onStatus("Готово: $summary")
@@ -301,6 +304,48 @@ class AgentService : AccessibilityService() {
         return top.label
     }
 
+    // ---------- Удаление приложений ----------
+    private fun isUserApp(pkg: String): Boolean = try {
+        (packageManager.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_SYSTEM) == 0
+    } catch (e: Exception) { false }
+
+    /** Удаление приложения: ВСЕГДА с подтверждением пользователя. Системные и банковские приложения не трогаем. */
+    private suspend fun uninstall(name: String): String {
+        val pm = packageManager
+        val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(q, 0)
+            .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+            .filter { !isBanking(it.second) && it.second != packageName && isUserApp(it.second) }
+            .distinctBy { it.second }
+        val hit = AppMatch.best(name, apps).firstOrNull()
+        if (hit == null || hit.score < 0.6) return "приложение «$name» не найдено среди тех, что можно удалить (системные и банковские не трогаю)"
+        if (!confirm("Удалить приложение «${hit.label}»?")) return "пользователь отказался, «${hit.label}» не удалено"
+        startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:${hit.pkg}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return if (pressSystemOk()) "«${hit.label}» удаляется" else "окно удаления открыто, подтверди его вручную"
+    }
+
+    /** Системное окно удаления рисует установщик Android. Пользователь уже сказал «Да» в GhostEyes, поэтому нажимаем «ОК» за него. */
+    private suspend fun pressSystemOk(): Boolean {
+        val labels = listOf("ok", "ок", "uninstall", "удалить", "да", "yes")
+        repeat(8) {
+            delay(500)
+            val root = rootInActiveWindow
+            if (root != null && root.packageName?.toString()?.contains("packageinstaller", true) == true) {
+                for (l in labels) {
+                    for (n in root.findAccessibilityNodeInfosByText(l)) {
+                        if (n.text?.toString()?.trim()?.equals(l, true) != true) continue
+                        var x: AccessibilityNodeInfo? = n
+                        while (x != null) {
+                            if (x.isClickable && x.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                            x = x.parent
+                        }
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     // Подтверждение: стеклянное окно поверх любого приложения, фон за ним размывается системой
     private suspend fun confirm(summary: String): Boolean = suspendCancellableCoroutine { c ->
         val ctx = this
@@ -318,9 +363,9 @@ class AgentService : AccessibilityService() {
         })
         panel.addView(TextView(ctx).apply { text = "GhostEyes хочет:\n\n$summary"; textSize = 17f; setTextColor(Color.WHITE) })
         fun finish(ok: Boolean) { wm.removeView(frame); if (c.isActive) c.resume(ok) }
-        panel.addView(Glass.button(ctx, "Разрешить", false, backdrop = false).apply { setOnClickListener { finish(true) } },
+        panel.addView(Glass.button(ctx, "Да", false, backdrop = false).apply { setOnClickListener { finish(true) } },
             LinearLayout.LayoutParams(-1, ctx.dp(52)).apply { topMargin = ctx.dp(16) })
-        panel.addView(Glass.button(ctx, "Отклонить", false, backdrop = false).apply { setOnClickListener { finish(false) } },
+        panel.addView(Glass.button(ctx, "Нет", false, backdrop = false).apply { setOnClickListener { finish(false) } },
             LinearLayout.LayoutParams(-1, ctx.dp(52)).apply { topMargin = ctx.dp(8) })
         val lp = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, 0,
             PixelFormat.TRANSLUCENT)
