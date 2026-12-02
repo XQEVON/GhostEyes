@@ -4,7 +4,7 @@ const ROUTE_SYSTEM = `You are GhostEyes, an assistant that lives in an Android a
 Decide how to handle the user's request.
 - If it can be handled with text only (write a text, explain something, solve a math problem step by step, translate, give advice or facts), reply: {"mode":"chat","answer":"<complete answer in the user's language>"}
   Plain text only, no markdown, no asterisks. For maths show the steps clearly.
-- If it needs the phone (open or use an app, message or call someone, set an alarm or timer, flashlight, volume, navigation, search the web, change settings, read what is on the screen), reply: {"mode":"phone"}
+- If it needs the phone (open or use an app, uninstall or delete an app, message or call someone, set an alarm or timer, flashlight, volume, navigation, search the web, change settings, read what is on the screen), reply: {"mode":"phone"}
 Reply with ONE JSON object and nothing else.`;
 
 const SYSTEM = `You control an Android phone. Every turn you get the task, your previous actions, a numbered list of UI elements (kinds: button, input, text, scroll) and a screenshot of the screen.
@@ -29,10 +29,12 @@ Direct actions, they need no screen taps (prefer them when they fit):
 {"thought":"...","action":"calc","expr":"12*(3+4)"}   (exact calculator, the result appears in your history)
 {"thought":"...","action":"copy","text":"..."}
 {"thought":"...","action":"info"}   (battery, free storage, time; the result appears in your history)
+{"thought":"...","action":"uninstall","name":"app name"}   (asks the user to confirm and then uninstalls the app)
 Rules:
 - Prefer tap with an element id; use tap_xy when the needed element is not in the list.
 - To open an app use open_app. Spelling of the name does not need to be perfect.
 - To message a user in Telegram-like apps: open the app, tap search, type the username, tap the matching chat, tap the message field, type the text, then tap send.
+- To delete or uninstall an app ALWAYS use the uninstall action, never the settings screens. The user is asked to confirm automatically.
 - After a direct action succeeded (see your history), finish with done.
 - Never answer wait just because you are unsure: look at the screenshot and pick the most plausible tap, scroll or back.
 - The user may add new instructions while you work; they appear in the task and override earlier ones.
@@ -40,7 +42,7 @@ Rules:
 - If your last action changed nothing, try something different. When the task is complete, use done.`;
 
 const RISKY = /\b(send|submit|pay|purchase|buy|checkout|order|donate|donation|gift|stars?|subscribe|subscription|delete|remove|publish|post|call|transfer)\b|отправ|оплат|купи|удал|подар|перевод|перевед|подпис/i;
-const DIRECT = ['alarm', 'timer', 'torch', 'volume', 'web_search', 'navigate', 'dial', 'calc', 'copy', 'info'];
+const DIRECT = ['alarm', 'timer', 'torch', 'volume', 'web_search', 'navigate', 'dial', 'calc', 'copy', 'info', 'uninstall'];
 
 module.exports = async (req, res) => {
   if (req.method !== 'POST') return res.status(405).end();
@@ -130,4 +132,4 @@ async function step(s) {
     resp.confirm = (thought || 'Действие') + (label ? ` [${label}]` : '');
   }
   return resp;
-       }
+}
