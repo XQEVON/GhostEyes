@@ -1,9 +1,10 @@
-const { verify } = require('../lib/common');
-
 const ROUTE_SYSTEM = `You are GhostEyes, an assistant that lives in an Android app and can also operate the phone.
-Decide how to handle the user's request.
+Decide how to handle the user's request. A photo may be attached to the request.
 - If it can be handled with text only (write a text, explain something, solve a math problem step by step, translate, give advice or facts), reply: {"mode":"chat","answer":"<complete answer in the user's language>"}
   Plain text only, no markdown, no asterisks. For maths show the steps clearly.
+- If a photo is attached and the user asks about it (describe it, read or translate the text on it, solve a task shown on it, identify things, give advice), look at the photo and reply in the same chat form.
+- If the user asks to EDIT or retouch the attached photo (remove background, restyle, recolor), reply in the chat form: explain briefly that free AI retouching is not available, and suggest the built-in photo editor (filters, rotate, blur, vignette) via the "Обработать" button next to the attached photo.
+- If the user wants a NEW picture drawn or generated (for example "нарисуй ...", "сгенерируй картинку ..."), reply: {"mode":"image","prompt":"<detailed English prompt for an image generator>","caption":"<short caption in the user's language>"}
 - If it needs the phone (open or use an app, uninstall or delete an app, message or call someone, set an alarm or timer, flashlight, volume, navigation, search the web, change settings, read what is on the screen), reply: {"mode":"phone"}
 Reply with ONE JSON object and nothing else.`;
 
@@ -46,20 +47,18 @@ const DIRECT = ['alarm', 'timer', 'torch', 'volume', 'web_search', 'navigate', '
 
 module.exports = async (req, res) => {
   if (req.method !== 'POST') return res.status(405).end();
-  const who = verify((req.headers.authorization || '').replace('Bearer ', ''), process.env.JWT_SECRET);
-  if (!who) return res.status(401).send('unauthorized');
-  // Ключ ИИ: личный ключ пользователя (у каждого свой лимит) или общий ключ — только для тех, кого вы разрешили
-  const own = String(req.headers['x-gemini-key'] || '').trim();
-  const allowed = (process.env.ALLOWED_YANDEX_LOGINS || '').split(',').map((x) => x.trim());
-  const key = own || (allowed.includes(who.sub) ? process.env.GEMINI_API_KEY : '');
+  // Регистрации нет. Общего ключа нет: ИИ работает только по личному ключу пользователя (у каждого свой лимит)
+  const key = String(req.headers['x-gemini-key'] || '').trim();
   if (!key) {
-    return res.status(200).json({ action: 'done', args: { summary: 'Нужен свой ключ ИИ: открой Инструменты → Ключ ИИ' } });
+    return res.status(200).json({ action: 'done', args: { summary: 'Нужен свой ключ ИИ: вкладка «Ключ» внизу (бесплатно на aistudio.google.com)' } });
   }
   const body = req.body || {};
-  res.status(200).json(body.phase === 'route' ? await route(body, key) : await step(body, key));
+  if (body.phase === 'route') return res.status(200).json(await route(body, key));
+  if (body.phase === 'html') return res.status(200).json(await html(body, key));
+  res.status(200).json(await step(body, key));
 };
 
-async function gemini(system, parts, maxTokens, key) {
+async function gemini(system, parts, maxTokens, key, json = true) {
   const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
   const send = () => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST',
@@ -67,7 +66,7 @@ async function gemini(system, parts, maxTokens, key) {
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts }],
-      generationConfig: { maxOutputTokens: maxTokens, responseMimeType: 'application/json' },
+      generationConfig: json ? { maxOutputTokens: maxTokens, responseMimeType: 'application/json' } : { maxOutputTokens: maxTokens },
     }),
   });
   let r = await send();
@@ -76,7 +75,7 @@ async function gemini(system, parts, maxTokens, key) {
     r = await send();
   }
   if (!r.ok) {
-    if (r.status === 429) throw new Error('Лимит ИИ сейчас исчерпан: подожди минуту или добавь свой ключ (Инструменты → Ключ ИИ)');
+    if (r.status === 429) throw new Error('Бесплатный лимит твоего ключа ИИ сейчас исчерпан: подожди минуту или до завтра');
     const err = (await r.text()).replace(/\s+/g, ' ').slice(0, 160);
     throw new Error(`Gemini ${r.status}: ${err}`);
   }
@@ -88,15 +87,38 @@ const parse = (raw) => {
   try { return JSON.parse((String(raw).match(/\{[\s\S]*\}/) || ['{}'])[0]); } catch (e) { return {}; }
 };
 
-// Шаг 1: ответить прямо в чате или управлять телефоном?
+// Шаг 1: ответить в чате, описать фото, нарисовать картинку или управлять телефоном?
 async function route(s, key) {
   try {
-    const a = parse(await gemini(ROUTE_SYSTEM, [{ text: `Request: ${s.task}` }], 2048, key));
+    const parts = [];
+    if (s.image_b64) parts.push({ inlineData: { mimeType: 'image/jpeg', data: s.image_b64 } });
+    parts.push({ text: `Request: ${s.task}` });
+    const a = parse(await gemini(ROUTE_SYSTEM, parts, 2048, key));
     if (a.mode === 'chat' && a.answer) return { action: 'answer', args: { text: String(a.answer) } };
+    if (a.mode === 'image' && a.prompt) {
+      // Картинку скачивает сам телефон: бесплатный сервис Pollinations, у каждого свой лимит
+      const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(String(a.prompt).slice(0, 600)) +
+        `?width=1024&height=1024&nologo=true&model=flux&seed=${Math.floor(Math.random() * 1e6)}`;
+      return { action: 'image', args: { url, text: String(a.caption || 'Готово') } };
+    }
   } catch (e) {
     return { action: 'done', args: { summary: String(e.message || e).slice(0, 160) } };
   }
   return { action: 'start', args: {} };
+}
+
+const HTML_SYSTEM = `You write complete, self-contained web pages. Reply with ONLY the HTML document (<!doctype html> ... </html>), no explanations and no markdown fences. Put all CSS and JavaScript inline. Do not use external libraries, images, fonts or network requests. Make it mobile-friendly (viewport meta tag, touch controls), polished and working. Write the visible texts in the language of the request.`;
+
+// HTML-страница или игра по описанию (вкладка HTML)
+async function html(s, key) {
+  try {
+    let t = await gemini(HTML_SYSTEM, [{ text: String(s.task || '') }], 8192, key, false);
+    t = t.replace(/^\s*```(?:html)?\s*/i, '').replace(/\s*```\s*$/, '').trim();
+    if (!t) throw new Error('Пустой ответ ИИ');
+    return { action: 'html', args: { html: t } };
+  } catch (e) {
+    return { action: 'done', args: { summary: String(e.message || e).slice(0, 160) } };
+  }
 }
 
 const clamp = (v) => Math.max(0, Math.min(1000, Number(v)));
