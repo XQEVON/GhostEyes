@@ -44,7 +44,6 @@ class AgentService : AccessibilityService() {
     var bar: Bar? = null
     val isRunning get() = job?.isActive == true
 
-    private var lastJwt: String? = null
     private var curTask = ""
     private var curHistory: MutableList<String>? = null
     private var tts: TextToSpeech? = null
@@ -52,6 +51,7 @@ class AgentService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        ChatLog.init(this)
         island = Island(this).also { it.show() }
         bar = Bar(this, { stop() }, { followUp(it) })
         tts = TextToSpeech(this) { st ->
@@ -67,7 +67,7 @@ class AgentService : AccessibilityService() {
         return super.onUnbind(i)
     }
 
-    /** Личный ключ ИИ пользователя (Инструменты → Ключ ИИ) */
+    /** Личный ключ ИИ пользователя (вкладка «Ключ») */
     private fun geminiKey(): String = getSharedPreferences("ghosteyes", MODE_PRIVATE).getString("gemkey", "").orEmpty()
 
     private fun speak(t: String) { if (ttsReady && t.isNotBlank()) tts?.speak(t.take(1500), TextToSpeech.QUEUE_FLUSH, null, "ge") }
@@ -81,19 +81,21 @@ class AgentService : AccessibilityService() {
 
     /** Новая команда «на ходу»: если агент ещё работает, она добавляется к задаче; если закончил, запускается новая. */
     fun followUp(text: String) {
-        val jwt = lastJwt ?: return
         if (isRunning) {
             ChatLog.add(true, text)
             curTask += "\n[NEW instruction from the user, it overrides earlier ones]: $text"
             curHistory?.add("(user added: $text)")
             island?.set(("Принял: $text").take(40), 260)
-        } else run(text, jwt, goHome = false)
+        } else run(text, goHome = false)
     }
 
-    fun run(task: String, jwt: String, goHome: Boolean = true, voice: Boolean = false, onUi: (String) -> Unit = {}) {
-        lastJwt = jwt
+    fun run(task: String, goHome: Boolean = true, voice: Boolean = false, image: Bitmap? = null, onUi: (String) -> Unit = {}) {
         curTask = task
-        ChatLog.add(true, task)
+        ChatLog.add(true, task, image)
+        if (geminiKey().isBlank()) {
+            ChatLog.add(false, "Сначала добавь свой ключ ИИ: вкладка «Ключ» внизу. Это бесплатно: aistudio.google.com → Get API key.")
+            return
+        }
         ChatLog.setRunning(true)
         val onStatus: (String) -> Unit = { s ->
             onUi(s)
@@ -111,12 +113,35 @@ class AgentService : AccessibilityService() {
             var waits = 0
             if (goHome) {
                 // Сначала решаем: можно ли просто ответить в чате (текст, пример, перевод) или нужно управлять телефоном
-                val route = try { withContext(Dispatchers.IO) { Api.step(jwt, JSONObject().put("task", task).put("phase", "route"), geminiKey()) } }
-                            catch (e: Exception) { onStatus("Ошибка: ${e.message}"); return@launch }
-                if (route.optString("action") == "answer") {
+                val route = try {
+                    withContext(Dispatchers.IO) {
+                        val rb = JSONObject().put("task", task).put("phase", "route")
+                        if (image != null) rb.put("image_b64", Pics.toB64(image))
+                        Api.step(rb, geminiKey())
+                    }
+                } catch (e: Exception) { onStatus("Ошибка: ${e.message}"); return@launch }
+                val act = route.optString("action")
+                if (act == "answer") {
                     val text = route.optJSONObject("args")?.optString("text").orEmpty()
                     onStatus("Ответ: $text")
                     if (voice) speak(text)
+                    return@launch
+                }
+                if (act == "image") {
+                    val args = route.optJSONObject("args")
+                    island?.set("Рисую…", 200)
+                    val bmp = withContext(Dispatchers.IO) { Api.download(args?.optString("url").orEmpty()) }
+                    if (bmp != null) {
+                        ChatLog.add(false, args?.optString("text").orEmpty(), bmp)
+                        ChatLog.setRunning(false)
+                        island?.flash("✓ Картинка готова", 260, 3000)
+                    } else {
+                        onStatus("Ошибка: картинка не получилась (бесплатный сервис занят), попробуй через минуту")
+                    }
+                    return@launch
+                }
+                if (act == "done") {
+                    onStatus("Ошибка: " + route.optJSONObject("args")?.optString("summary").orEmpty())
                     return@launch
                 }
                 bar?.show()
@@ -135,7 +160,7 @@ class AgentService : AccessibilityService() {
                 val body = JSONObject().put("task", curTask).put("current_app", pkg ?: "")
                     .put("history", JSONArray(history)).put("ui", ui)
                 if (shot != null) body.put("screenshot_b64", encode(shot))
-                val res = try { withContext(Dispatchers.IO) { Api.step(jwt, body, geminiKey()) } }
+                val res = try { withContext(Dispatchers.IO) { Api.step(body, geminiKey()) } }
                           catch (e: Exception) { onStatus("Ошибка: ${e.message}"); return@launch }
                 val a = res.getString("action"); val args = res.getJSONObject("args")
                 val el = els.firstOrNull { it.id == args.optInt("id", -1) }
