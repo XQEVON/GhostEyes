@@ -1,9 +1,8 @@
 {
   "regions": ["iad1"],
+  "functions": { "api/step.js": { "maxDuration": 60 } },
   "rewrites": [
     { "source": "/", "destination": "/api/index" },
-    { "source": "/login", "destination": "/api/login" },
-    { "source": "/auth/callback", "destination": "/api/callback" },
     { "source": "/agent/step", "destination": "/api/step" }
   ]
 }
