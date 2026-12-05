@@ -19,7 +19,7 @@ import org.json.JSONArray
 private const val MATCH = -1
 private const val WRAP = -2
 
-/** Раздел «Инструменты»: калькулятор, заметки, таймер, будильник, фонарик, громкость, состояние телефона, ключ ИИ. */
+/** Раздел «Инструменты»: калькулятор, заметки, таймер, будильник, фонарик, громкость, состояние телефона. */
 class Tools(
     private val a: AppCompatActivity,
     private val light: Boolean,
@@ -73,8 +73,7 @@ class Tools(
             },
             Item(R.drawable.ic_torch, "Фонарик") { toast(Actions.torchToggle(a)) },
             Item(R.drawable.ic_volume, "Громкость") { volume() },
-            Item(R.drawable.ic_info, "Состояние") { info() },
-            Item(R.drawable.ic_key, "Ключ ИИ") { keyPage() }
+            Item(R.drawable.ic_info, "Состояние") { info() }
         )
         val grid = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
         items.chunked(2).forEach { pair ->
@@ -195,13 +194,13 @@ class Tools(
     }
 
     /** Личный ключ Gemini: у каждого человека свой лимит ИИ, независимо от других */
-    private fun keyPage() {
+    fun keyPage() {
         val prefs = a.getSharedPreferences("ghosteyes", Context.MODE_PRIVATE)
         val dim = Color.argb(130, if (light) 0 else 255, if (light) 0 else 255, if (light) 0 else 255)
         val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
         val state = lbl("", 15f).apply { alpha = 0.8f }
         fun refresh() {
-            state.text = if (prefs.getString("gemkey", "").isNullOrBlank()) "Сейчас: общий ключ (если админ разрешил)" else "Сейчас: твой личный ключ"
+            state.text = if (prefs.getString("gemkey", "").isNullOrBlank()) "Сейчас: ключа нет, ИИ не заработает" else "Сейчас: твой личный ключ"
         }
         refresh()
         body.addView(lbl("У каждого человека свой лимит ИИ. Получи бесплатный ключ на aistudio.google.com (кнопка Get API key) и вставь сюда.", 15f))
@@ -225,7 +224,7 @@ class Tools(
             prefs.edit().remove("gemkey").apply(); input.setText(""); refresh(); toast("Удалено")
         }
         body.addView(clear, lp(MATCH, a.dp(52)).apply { topMargin = a.dp(8) })
-        show(page("Ключ ИИ", { home() }, ScrollView(a).apply { addView(body) }))
+        show(page("Ключ ИИ", exit, ScrollView(a).apply { addView(body) }))
     }
 
     private fun info() {
