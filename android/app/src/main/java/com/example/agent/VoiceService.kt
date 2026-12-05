@@ -99,8 +99,6 @@ class VoiceService : Service() {
 
     private fun runTask(task: String) {
         val svc = AgentService.instance ?: return
-        val jwt = getSharedPreferences("ghosteyes", MODE_PRIVATE).getString("jwt", null)
-        if (jwt == null) { svc.island?.flash("Войди в GhostEyes", 220, 3000); return }
-        svc.run(task, jwt, voice = true)
+        svc.run(task, voice = true)
     }
 }
