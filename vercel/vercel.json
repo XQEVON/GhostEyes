@@ -1,5 +1,5 @@
 {
-  "regions": ["iad1"],
+  "regions": ["fra1"],
   "functions": { "api/step.js": { "maxDuration": 60 } },
   "rewrites": [
     { "source": "/", "destination": "/api/index" },
