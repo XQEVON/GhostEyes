@@ -62,6 +62,11 @@ object Actions {
         if (go(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q)))))
             "поиск открыт: $q" else "не удалось открыть поиск"
 
+    fun openUrl(ctx: Context, url: String): String {
+        val u = if (url.startsWith("http", true)) url else "https://$url"
+        return if (go(ctx, Intent(Intent.ACTION_VIEW, Uri.parse(u)))) "открыта ссылка: $u" else "не удалось открыть ссылку"
+    }
+
     fun navigate(ctx: Context, q: String): String =
         if (go(ctx, Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(q)))))
             "карта открыта: $q" else "не удалось открыть карту"
