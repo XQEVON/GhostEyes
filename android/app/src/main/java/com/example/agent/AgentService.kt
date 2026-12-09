@@ -34,18 +34,23 @@ import kotlin.coroutines.resume
 class AgentService : AccessibilityService() {
     companion object {
         var instance: AgentService? = null
-        const val MAX_STEPS = 30
+        const val MAX_STEPS = 60
         // Код-уровень: банки не трогаем, что бы ни сказала модель
         val DENY = setOf("ru.sberbankmobile", "com.idamob.tinkoff.android", "ru.vtb24.mobilebanking.android",
             "ru.alfabank.mobile.android", "ru.raiffeisen.mobile.new", "ru.yandex.bank", "ru.gazprombank.android.mobilebank")
         fun isBanking(pkg: String?) = pkg != null && (pkg in DENY || pkg.contains("bank", true))
         // Явные команды для телефона: ответ чата не нужен, сразу к делу (быстрее на один запрос к ИИ)
-        private val PHONE_RE = Regex("^\\s*(открой|запусти|включи|выключи|отправь|позвони|набери|поставь|удали|зайди|перейди|нажми)(\\s|$)", RegexOption.IGNORE_CASE)
+        private val PHONE_RE = Regex("^\\s*(открой|запусти|включи|выключи|отправь|позвони|набери|поставь|удали|зайди|войди|перейди|нажми|выложи|загрузи|присоединись|подключись)(\\s|$)", RegexOption.IGNORE_CASE)
+        // «открой X и …»: приложение X открывается сразу, без запроса к ИИ
+        private val OPEN_RE = Regex("^\\s*открой\\s+(.+?)(\\s+(?:и|затем|потом)\\s+.+)?$", RegexOption.IGNORE_CASE)
     }
 
     /** Элемент экрана, который видит ИИ */
     private class El(val id: Int, val label: String, val kind: String,
                      val node: AccessibilityNodeInfo, val cx: Float, val cy: Float)
+
+    /** Счётчики цикла: ожидания и неудачи */
+    private class LoopState { var waits = 0; var fails = 0 }
 
     /** Результат первого запроса к ИИ: ответить в чате, нарисовать картинку или управлять телефоном */
     private sealed class ChatOut {
@@ -68,6 +73,7 @@ class AgentService : AccessibilityService() {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     @Volatile private var lastEvent = 0L
+    private var lastTyped = ""            // последний набранный текст (для кнопки отправки)
 
     override fun onServiceConnected() {
         instance = this
@@ -95,20 +101,26 @@ class AgentService : AccessibilityService() {
     /** Ждёт, пока экран перестанет меняться (быстрее, чем фиксированная пауза) */
     private suspend fun awaitIdle(quiet: Long = 250, max: Long = 1300) {
         val start = SystemClock.uptimeMillis()
-        delay(120)
+        delay(80)
         while (SystemClock.uptimeMillis() - lastEvent < quiet && SystemClock.uptimeMillis() - start < max) delay(60)
     }
 
     /** Личный ключ ИИ пользователя (вкладка «Ключ») */
     private fun geminiKey(): String = getSharedPreferences("ghosteyes", MODE_PRIVATE).getString("gemkey", "").orEmpty()
 
-    private fun speak(t: String) { if (ttsReady && t.isNotBlank()) tts?.speak(t.take(1500), TextToSpeech.QUEUE_FLUSH, null, "ge") }
+    private fun speak(t: String) {
+        if (!ttsReady || t.isBlank()) return
+        tts?.setSpeechRate(getSharedPreferences("ghosteyes", MODE_PRIVATE).getInt("tts_rate", 100) / 100f)
+        tts?.speak(t.take(1500), TextToSpeech.QUEUE_FLUSH, null, "ge")
+    }
 
     private fun fmtSecs(s: Float) = if (s < 10f) "%.1f с".format(s) else "${s.toInt()} с"
 
+    private fun prefBool(key: String, def: Boolean) = getSharedPreferences("ghosteyes", MODE_PRIVATE).getBoolean(key, def)
+
     /** Уведомление, когда ответ готов (если окно приложения не открыто) */
     private fun notifyDone(title: String, text: String) {
-        if (ChatLog.appVisible) return
+        if (ChatLog.appVisible || !prefBool("notify", true)) return
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val nm = getSystemService(NotificationManager::class.java)
@@ -212,8 +224,14 @@ class AgentService : AccessibilityService() {
     fun run(task: String, goHome: Boolean = true, voice: Boolean = false, image: Bitmap? = null,
             doc: Docs.Doc? = null, onUi: (String) -> Unit = {}) {
         curTask = task
+        lastTyped = ""
         val hist = ChatLog.history(12)                       // память чата: прошлые сообщения
         ChatLog.add(true, task, image).file = doc?.name
+        // прикреплённый текстовый файл кладём в «Загрузки», чтобы его можно было выбрать в других приложениях
+        val docText = doc?.text
+        if (doc != null && docText != null && Files.save(this, doc.name, docText) != null) {
+            curTask += "\n[The attached file is saved on the phone at Download/GhostEyes/${doc.name}; use it if the task needs the file]"
+        }
         if (geminiKey().isBlank()) {
             ChatLog.add(false, "Сначала добавь свой ключ ИИ: вкладка «Ключ» внизу. Это бесплатно: aistudio.google.com → Get API key.").status = true
             return
@@ -231,7 +249,10 @@ class AgentService : AccessibilityService() {
                 ChatLog.setRunning(false)
                 if (s.startsWith("Готово")) notifyDone("Готово · думал ${fmtSecs(secs())}", s.substringAfter(": ", "Готово"))
                 Extras.state(this, false, "")
-            } else Extras.state(this, true, statusText(s))
+            } else {
+                Extras.state(this, true, statusText(s))
+                if (prefBool("narrate", false)) speak(statusText(s))   // режим озвучки: рассказывает, что делает
+            }
             island?.let { if (fin) it.flash(statusText(s), 260, 3500) else it.set(statusText(s), 260) }
             bar?.let { if (fin) it.finish(statusText(s)) else it.setStatus(statusText(s)) }
         }
@@ -242,8 +263,7 @@ class AgentService : AccessibilityService() {
             val history = mutableListOf<String>()
             curHistory = history
             val approved = mutableSetOf<String>()
-            var waits = 0
-            var fails = 0
+            val st = LoopState()
             val wantChat = goHome && (image != null || doc != null || !PHONE_RE.containsMatchIn(task))
             if (wantChat) {
                 when (val out = chatStream(task, hist, image, doc)) {
@@ -269,7 +289,7 @@ class AgentService : AccessibilityService() {
                         out.msg?.let { ChatLog.finish(it, secs()) }
                         ChatLog.setRunning(false)
                         island?.flash(if (out.facts.isNotEmpty()) "✓ Запомнил" else "✓ Ответ готов", 260, 3000)
-                        if (voice) speak(out.text)
+                        if (voice || prefBool("tts", false)) speak(out.text)
                         notifyDone("Ответ готов · думал ${fmtSecs(secs())}", out.text)
                         Extras.state(this@AgentService, false, "")
                         return@launch
@@ -277,87 +297,75 @@ class AgentService : AccessibilityService() {
                 }
             }
             bar?.show()
-            if (goHome) { performGlobalAction(GLOBAL_ACTION_HOME); awaitIdle(250, 1200) }
+            if (goHome) {
+                val mm = OPEN_RE.find(task)
+                if (mm != null && openApp(mm.groupValues[1].trim(), history) != null) awaitIdle(300, 2200)
+                else { performGlobalAction(GLOBAL_ACTION_HOME); awaitIdle(200, 1000) }
+            }
             repeat(MAX_STEPS) {
                 while (bar?.typing == true) delay(300)   // пока пользователь печатает в панели, агент ждёт
                 val pkg = rootInActiveWindow?.packageName?.toString()
                 if (isBanking(pkg)) { onStatus("Остановлено: банковское приложение"); return@launch }
                 val els = dumpUi()
                 // скриншот нужен, только если список элементов бедный или агент застрял (так быстрее)
-                val shot = if (els.size < 14 || waits > 0 || fails > 0) screenshot() else null
+                val shot = if (els.size < 14 || st.waits > 0 || st.fails > 0) screenshot() else null
                 val ui = JSONArray()
                 els.forEach { ui.put(JSONObject().put("i", it.id).put("t", it.label).put("k", it.kind)) }
                 val body = JSONObject().put("task", curTask).put("current_app", pkg ?: "")
-                    .put("history", JSONArray(history)).put("ui", ui)
+                    .put("history", JSONArray(history)).put("ui", ui).put("accounts", Vault.names(this@AgentService))
                 if (shot != null) body.put("screenshot_b64", encode(shot))
                 val res = try { withContext(Dispatchers.IO) { Api.step(body, geminiKey()) } }
                           catch (e: Exception) { onStatus("Ошибка: ${e.message}"); return@launch }
-                val a = res.getString("action"); val args = res.getJSONObject("args")
-                val el = els.firstOrNull { it.id == args.optInt("id", -1) }
-                if (a != "done") onStatus("$a $args")
-                history += "$a $args" + (el?.let { " ('${it.label}')" } ?: "")
-                if (bar?.typing == true) { history += "(user is typing; action skipped)"; return@repeat }
-                if (res.has("confirm")) {
-                    // Одно разрешение действует на то же действие до конца задачи: повторно не спрашиваем
-                    val ck = (el?.label ?: res.getString("confirm")).lowercase().trim().take(60)
-                    if (ck !in approved) {
-                        if (!confirm(res.getString("confirm"))) {
-                            history += "(пользователь ОТКАЗАЛ, действие не выполнено)"; delay(400); return@repeat
-                        }
-                        approved += ck
-                        delay(250)                       // дать окну подтверждения закрыться
+                // ИИ может вернуть сразу несколько действий (поле, ввод текста, отправка): меньше запросов, быстрее
+                val queue = ArrayList<Triple<String, JSONObject, Boolean>>()
+                queue += Triple(res.getString("action"), res.getJSONObject("args"), res.has("confirm"))
+                res.optJSONArray("more")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        queue += Triple(o.getString("action"), o.getJSONObject("args"), o.has("confirm"))
                     }
-                    history += "(пользователь РАЗРЕШИЛ это действие, оно выполнено: проверь экран)"
                 }
-                val dm = resources.displayMetrics
-                val sw = (shot?.width ?: dm.widthPixels).toFloat()
-                val sh = (shot?.height ?: dm.heightPixels).toFloat()
-                when (a) {
-                    "tap" -> {
-                        if (el == null) { history += "(нет такого элемента)"; fails++ }
-                        else { if (!clickNode(el)) swipe(el.cx, el.cy, el.cx, el.cy, 50); fails = 0 }
-                    }
-                    "tap_xy" -> {
-                        val fx = args.optDouble("x", -1.0); val fy = args.optDouble("y", -1.0)
-                        if (fx < 0 || fy < 0) { history += "(нет координат)"; fails++ }
-                        else { val tx = (fx / 1000.0 * sw).toFloat(); val ty = (fy / 1000.0 * sh).toFloat(); swipe(tx, ty, tx, ty, 50); fails = 0 }
-                    }
-                    "long_press" -> {
-                        val fx = args.optDouble("x", -1.0); val fy = args.optDouble("y", -1.0)
-                        if (el != null) swipe(el.cx, el.cy, el.cx, el.cy, 900)
-                        else if (fx >= 0 && fy >= 0) { val tx = (fx / 1000.0 * sw).toFloat(); val ty = (fy / 1000.0 * sh).toFloat(); swipe(tx, ty, tx, ty, 900) }
-                        else { history += "(нет цели для долгого нажатия)"; fails++ }
-                    }
-                    "type_text" -> {
-                        if (!typeInto(el, args.optString("text"))) { history += "(не удалось ввести текст)"; fails++ } else fails = 0
-                    }
-                    "swipe" -> scrollScreen(args.optString("dir"))
-                    "open_app" -> { openApp(args.optString("name"), history); awaitIdle(300, 2000) }
-                    "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
-                    "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
-                    "wait" -> {}
-                    // прямые действия без нажатий по экрану
-                    "calc" -> history += "(calc: ${args.optString("expr")} = ${Calc.formatExpr(args.optString("expr"))})"
-                    "alarm" -> history += "(" + Actions.alarm(this@AgentService, args.optInt("hour"), args.optInt("minute"), args.optString("label")) + ")"
-                    "timer" -> history += "(" + Actions.timer(this@AgentService, args.optInt("seconds")) + ")"
-                    "torch" -> history += "(" + Actions.torch(this@AgentService, args.optBoolean("on", true)) + ")"
-                    "volume" -> history += "(" + Actions.volume(this@AgentService, args.optString("dir")) + ")"
-                    "web_search" -> history += "(" + Actions.webSearch(this@AgentService, args.optString("query")) + ")"
-                    "navigate" -> history += "(" + Actions.navigate(this@AgentService, args.optString("query")) + ")"
-                    "dial" -> history += "(" + Actions.dial(this@AgentService, args.optString("number")) + ")"
-                    "copy" -> history += "(" + Actions.copy(this@AgentService, args.optString("text")) + ")"
-                    "info" -> history += "(" + Actions.info(this@AgentService) + ")"
-                    "uninstall" -> history += "(" + uninstall(args.optString("name")) + ")"
-                    "done" -> {
-                        val summary = args.optString("summary")
+                val el = els.firstOrNull { it.id == queue[0].second.optInt("id", -1) }
+                for ((idx, item) in queue.withIndex()) {
+                    val act = item.first
+                    val ar = item.second
+                    val target = if (idx == 0) el else null
+                    if (act != "done") onStatus("$act $ar")
+                    history += "$act $ar" + (target?.let { " ('${it.label}')" } ?: "")
+                    if (bar?.typing == true) { history += "(user is typing; action skipped)"; break }
+                    if (act == "done") {
+                        val summary = ar.optString("summary")
                         onStatus("Готово: $summary")
-                        if (voice) speak(summary)
+                        if (voice || prefBool("narrate", false)) speak(summary)
                         return@launch
                     }
+                    if (item.third) {
+                        // Одно разрешение действует на то же действие до конца задачи: повторно не спрашиваем
+                        val isSend = act == "send"
+                        val isLogin = act == "login"
+                        val ctext = when {
+                            isSend -> "Отправить сообщение «$lastTyped»?"
+                            isLogin -> "Ввести данные аккаунта «${ar.optString("service")}»?"
+                            else -> (if (idx == 0) res.optString("confirm") else ar.optString("thought")).ifBlank { "Выполнить действие?" }
+                        }
+                        val ck = when {
+                            isSend -> "send:" + lastTyped.lowercase().take(60)
+                            isLogin -> "login:" + ar.optString("service").lowercase()
+                            else -> (target?.label ?: ctext).lowercase().trim().take(60)
+                        }
+                        if (ck !in approved) {
+                            if (!confirm(ctext)) { history += "(пользователь ОТКАЗАЛ, действие не выполнено)"; delay(400); break }
+                            approved += ck
+                            delay(250)                       // дать окну подтверждения закрыться
+                        }
+                        history += "(пользователь РАЗРЕШИЛ это действие)"
+                    }
+                    perform(act, ar, target, shot, history, st)
+                    if (idx < queue.size - 1) awaitIdle(200, 800)
                 }
-                if (a == "wait") { waits++ } else { waits = 0 }
-                if (waits >= 2) history += "(system: you already waited $waits times; do something else now: tap, tap_xy, scroll, back or done)"
-                awaitIdle(250, 1300)
+                if (queue[0].first == "wait") { st.waits++ } else { st.waits = 0 }
+                if (st.waits >= 2) history += "(system: you already waited ${st.waits} times; do something else now: tap, tap_xy, scroll, back or done)"
+                awaitIdle(200, 1200)
             }
             onStatus("Лимит шагов")
         }
@@ -451,6 +459,158 @@ class AgentService : AccessibilityService() {
             return node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
         }
         return true
+    }
+
+    // ---------- Отправка сообщения: найти кнопку, нажать и проверить, что поле очистилось ----------
+    private fun inputNode(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let { return it }
+        var found: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            if (n.isEditable && n.isVisibleToUser) found = n
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+        return found
+    }
+
+    /** Поле ввода опустело (или пропало): значит, сообщение отправлено */
+    private fun fieldCleared(typed: String): Boolean {
+        val n = inputNode() ?: return true
+        n.refresh()
+        val t = n.text?.toString().orEmpty()
+        return n.isShowingHintText || t.isBlank() || !t.contains(typed.take(20))
+    }
+
+    private fun findSendButton(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val all = mutableListOf<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            all += n
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+        fun label(n: AccessibilityNodeInfo) =
+            listOf(n.text, n.contentDescription, n.viewIdResourceName?.substringAfterLast('/')).joinToString(" ") { it?.toString().orEmpty() }
+        fun tappable(n: AccessibilityNodeInfo): Boolean {
+            var x: AccessibilityNodeInfo? = n
+            while (x != null) { if (x.isClickable) return true; x = x.parent }
+            return false
+        }
+        val sendRe = Regex("отправ|send|submit", RegexOption.IGNORE_CASE)
+        val badRe = Regex("голос|voice|микрофон|mic|record|запис|audio|аудио|видео|video|камер|camera|attach|прикреп|стикер|sticker|emoji|эмодзи", RegexOption.IGNORE_CASE)
+        // 1) явная кнопка «Отправить»
+        all.firstOrNull { it.isVisibleToUser && tappable(it) && sendRe.containsMatchIn(label(it)) && !badRe.containsMatchIn(label(it)) }
+            ?.let { return it }
+        // 2) самая правая кнопка в строке ввода (обычно это «отправить», когда текст набран)
+        val input = inputNode() ?: return null
+        val ib = Rect(); input.getBoundsInScreen(ib)
+        val r = Rect()
+        val cands = ArrayList<AccessibilityNodeInfo>()
+        for (n in all) {
+            if (!n.isVisibleToUser || !n.isClickable || n == input || badRe.containsMatchIn(label(n))) continue
+            n.getBoundsInScreen(r)
+            if (r.centerY() in (ib.top - ib.height())..(ib.bottom + ib.height()) && r.centerX() >= ib.centerX()) cands += n
+        }
+        return cands.maxByOrNull { n -> val rr = Rect(); n.getBoundsInScreen(rr); rr.right }
+    }
+
+    private suspend fun sendMessage(typed: String): String {
+        if (typed.isBlank()) return "не удалось: сначала нужно ввести текст"
+        val btn = findSendButton()
+        if (btn != null) {
+            // 1) обычное нажатие через доступность
+            var x: AccessibilityNodeInfo? = btn
+            var clicked = false
+            while (x != null && !clicked) {
+                if (x.isClickable && x.performAction(AccessibilityNodeInfo.ACTION_CLICK)) clicked = true
+                x = x.parent
+            }
+            awaitIdle(250, 900)
+            if (clicked && fieldCleared(typed)) return "отправлено (кнопка)"
+            // 2) настоящий тап пальцем по кнопке
+            val r = Rect()
+            btn.refresh(); btn.getBoundsInScreen(r)
+            if (!r.isEmpty) {
+                swipe(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), 60)
+                awaitIdle(250, 900)
+                if (fieldCleared(typed)) return "отправлено (тап)"
+            }
+        }
+        // 3) действие «Ввод» клавиатуры
+        val input = inputNode()
+        if (input != null) {
+            input.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            awaitIdle(250, 900)
+            if (fieldCleared(typed)) return "отправлено (клавиша ввода)"
+        }
+        return "не удалось: сообщение осталось в поле ввода, кнопка отправки не сработала"
+    }
+
+    /** Выполняет одно действие (кроме «готово»: его обрабатывает цикл) */
+    private suspend fun perform(a: String, args: JSONObject, el: El?, shot: Bitmap?, history: MutableList<String>, st: LoopState) {
+        val dm = resources.displayMetrics
+        val sw = (shot?.width ?: dm.widthPixels).toFloat()
+        val sh = (shot?.height ?: dm.heightPixels).toFloat()
+        when (a) {
+            "tap" -> {
+                if (el == null) { history += "(нет такого элемента)"; st.fails++ }
+                else { if (!clickNode(el)) swipe(el.cx, el.cy, el.cx, el.cy, 50); st.fails = 0 }
+            }
+            "tap_xy" -> {
+                val fx = args.optDouble("x", -1.0); val fy = args.optDouble("y", -1.0)
+                if (fx < 0 || fy < 0) { history += "(нет координат)"; st.fails++ }
+                else { val tx = (fx / 1000.0 * sw).toFloat(); val ty = (fy / 1000.0 * sh).toFloat(); swipe(tx, ty, tx, ty, 50); st.fails = 0 }
+            }
+            "long_press" -> {
+                val fx = args.optDouble("x", -1.0); val fy = args.optDouble("y", -1.0)
+                if (el != null) swipe(el.cx, el.cy, el.cx, el.cy, 900)
+                else if (fx >= 0 && fy >= 0) { val tx = (fx / 1000.0 * sw).toFloat(); val ty = (fy / 1000.0 * sh).toFloat(); swipe(tx, ty, tx, ty, 900) }
+                else { history += "(нет цели для долгого нажатия)"; st.fails++ }
+            }
+            "type_text" -> {
+                if (!typeInto(el, args.optString("text"))) { history += "(не удалось ввести текст)"; st.fails++ }
+                else { lastTyped = args.optString("text"); st.fails = 0 }
+            }
+            "send" -> {
+                // кнопку отправки приложение находит само, нажимает и проверяет, что сообщение ушло
+                val result = sendMessage(lastTyped)
+                history += "(send: $result)"
+                if (result.startsWith("отправлено")) st.fails = 0 else st.fails++
+            }
+            "login" -> {
+                // данные аккаунта вводит приложение: ИИ их не видит и на сервер они не уходят
+                val acc = Vault.find(this, args.optString("service"))
+                if (acc == null) { history += "(в настройках нет аккаунта «${args.optString("service")}»)"; st.fails++ }
+                else {
+                    val what = args.optString("what", "password")
+                    val value = if (what == "login") acc.login else acc.password
+                    if (value.isBlank()) { history += "(в аккаунте «${acc.service}» нет поля $what)"; st.fails++ }
+                    else if (typeInto(el, value)) { history += "(введено: $what аккаунта «${acc.service}»)"; st.fails = 0 }
+                    else { history += "(не удалось ввести $what: сначала нажми на нужное поле)"; st.fails++ }
+                }
+            }
+            "open_url" -> history += "(" + Actions.openUrl(this, args.optString("url")) + ")"
+            "swipe" -> scrollScreen(args.optString("dir"))
+            "open_app" -> { openApp(args.optString("name"), history); awaitIdle(300, 2000) }
+            "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
+            "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
+            "wait" -> {}
+            // прямые действия без нажатий по экрану
+            "calc" -> history += "(calc: ${args.optString("expr")} = ${Calc.formatExpr(args.optString("expr"))})"
+            "alarm" -> history += "(" + Actions.alarm(this, args.optInt("hour"), args.optInt("minute"), args.optString("label")) + ")"
+            "timer" -> history += "(" + Actions.timer(this, args.optInt("seconds")) + ")"
+            "torch" -> history += "(" + Actions.torch(this, args.optBoolean("on", true)) + ")"
+            "volume" -> history += "(" + Actions.volume(this, args.optString("dir")) + ")"
+            "web_search" -> history += "(" + Actions.webSearch(this, args.optString("query")) + ")"
+            "navigate" -> history += "(" + Actions.navigate(this, args.optString("query")) + ")"
+            "dial" -> history += "(" + Actions.dial(this, args.optString("number")) + ")"
+            "copy" -> history += "(" + Actions.copy(this, args.optString("text")) + ")"
+            "info" -> history += "(" + Actions.info(this) + ")"
+            "uninstall" -> history += "(" + uninstall(args.optString("name")) + ")"
+        }
     }
 
     private suspend fun scrollScreen(dir: String) {
