@@ -60,6 +60,10 @@ class MainActivity : AppCompatActivity() {
     private var pendingPhoto: Bitmap? = null
     private var pendingRow: LinearLayout? = null
     private var pendingThumb: ImageView? = null
+    private var pendingDoc: Docs.Doc? = null
+    private var pendLabel: TextView? = null
+    private var pendEdit: View? = null
+    private val rows = HashMap<ChatLog.Msg, LinearLayout>()
 
     // ---------- выбор файлов и разрешения ----------
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -84,6 +88,22 @@ class MainActivity : AppCompatActivity() {
 
     private val pickPhoto = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) { pendingPhoto = Pics.load(c, uri); updatePending() }
+    }
+
+    private val pickDoc = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) ui.launch {
+            val d = withContext(Dispatchers.IO) { Docs.read(c, uri) }
+            if (d == null) toast("Не получилось прочитать файл")
+            else { pendingDoc = d; pendingPhoto = null; updatePending() }
+        }
+    }
+
+    private val speech = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val t = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        val f = inputField
+        if (r.resultCode == RESULT_OK && !t.isNullOrBlank() && f != null) {
+            f.setText((f.text.toString() + " " + t).trim()); f.setSelection(f.text.length)
+        }
     }
 
     private val askPerms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -134,13 +154,20 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        ChatLog.appVisible = true
         ChatLog.listener = { runOnUiThread { refreshChat() } }
+        ChatLog.streamListener = { m ->
+            runOnUiThread {
+                val b = rows[m]
+                if (b != null) { val bottom = nearBottom(); renderBody(b, m); if (bottom) scrollDown() }
+            }
+        }
         refreshChat()
         startVideo()
         if (onPermissions && accessibilityOn()) route()   // вернулись из настроек, служба включена
     }
 
-    override fun onPause() { super.onPause(); ChatLog.listener = null; stopVideo() }
+    override fun onPause() { super.onPause(); ChatLog.appVisible = false; ChatLog.listener = null; ChatLog.streamListener = null; stopVideo() }
 
     override fun onDestroy() { ui.cancel(); stopVideo(); super.onDestroy() }
 
@@ -345,7 +372,8 @@ class MainActivity : AppCompatActivity() {
         tabItems.clear()
         val defs = listOf(
             Triple(R.drawable.ic_chat, "Чат", 0), Triple(R.drawable.ic_code, "HTML", 1),
-            Triple(R.drawable.ic_grid, "Инструменты", 2), Triple(R.drawable.ic_key, "Ключ", 3)
+            Triple(R.drawable.ic_grid, "Утилиты", 2), Triple(R.drawable.ic_key, "Ключ", 3),
+            Triple(R.drawable.ic_sliders, "Настройки", 4)
         )
         defs.forEach { (icon, name, idx) ->
             val item = LinearLayout(c).apply {
@@ -378,6 +406,7 @@ class MainActivity : AppCompatActivity() {
             1 -> showHtml()
             2 -> tools().home()
             3 -> tools().keyPage()
+            4 -> showSettings()
         }
     }
 
@@ -386,17 +415,28 @@ class MainActivity : AppCompatActivity() {
     }, { selectTab(0) })
 
     // ---------- вкладка «Чат» ----------
+    private class Seg(val code: Boolean, val lang: String, val text: String)
+
     private fun setMicState(on: Boolean) {
         mic?.setColorFilter(if (on) Color.rgb(255, 69, 58) else Glass.fg(light))
     }
 
     private fun toggleVoice() {
         if (VoiceService.running) {
-            stopService(Intent(c, VoiceService::class.java)); setMicState(false); return
+            stopService(Intent(c, VoiceService::class.java)); setMicState(false); toast("Голосовой режим выключен"); return
         }
         if (!micOn()) { askPerms.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)); return }
         startForegroundService(Intent(c, VoiceService::class.java)); setMicState(true)
-        ChatLog.add(false, "Голосовой режим включён. Скажи «Ghost Eyes» и команду.")
+        toast("Голосовой режим включён: скажи «Ghost Eyes» и команду")
+    }
+
+    /** Голосовой ввод: системное окно распознавания, текст попадает в строку ввода */
+    private fun startSpeech() {
+        val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Говори")
+        try { speech.launch(i) } catch (e: Exception) { toast("На телефоне нет голосового ввода (нужно приложение Google)") }
     }
 
     private fun showPhotoLab(bmp: Bitmap) {
@@ -407,8 +447,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePending() {
         val p = pendingPhoto
-        pendingRow?.visibility = if (p == null) View.GONE else View.VISIBLE
+        val d = pendingDoc
+        pendingRow?.visibility = if (p == null && d == null) View.GONE else View.VISIBLE
+        pendingThumb?.visibility = if (p != null) View.VISIBLE else View.GONE
         pendingThumb?.setImageBitmap(p)
+        pendLabel?.text = if (d != null) "Файл: ${d.name}" else "Фото прикреплено. Задай вопрос или обработай его."
+        pendEdit?.visibility = if (p != null) View.VISIBLE else View.GONE
+    }
+
+    private fun attachMenu() {
+        android.app.AlertDialog.Builder(this).setItems(arrayOf("Фото", "Документ (txt, docx, pdf, код…)")) { _, i ->
+            if (i == 0) pickPhoto.launch("image/*") else pickDoc.launch("*/*")
+        }.show()
     }
 
     private fun showChat() {
@@ -416,22 +466,25 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL; setPadding(c.dp(12), c.dp(8), c.dp(12), c.dp(4))
         }
         val bar = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
-        val wpBtn = Glass.iconButton(c, R.drawable.ic_image, light).apply { setOnClickListener { showWallpaperPicker() } }
-        val title = Glass.button(c, "GhostEyes", light).apply { setOnClickListener { showChats() } }
+        // «Чаты»: хорошо заметная кнопка с названием текущего чата
+        val chatsPill = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(c.dp(14), 0, c.dp(14), 0); isClickable = true }
+        Glass.style(chatsPill, light, 24, true)
+        Glass.press(chatsPill)
+        chatsPill.addView(ImageView(c).apply { setImageResource(R.drawable.ic_chats); setColorFilter(Glass.fg(light)) },
+            LinearLayout.LayoutParams(c.dp(22), c.dp(22)))
+        val title = TextView(c).apply {
+            text = "Чаты"; textSize = 16f; setTextColor(Glass.fg(light)); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        }
         titleBtn = title
+        chatsPill.addView(title, LinearLayout.LayoutParams(0, W, 1f).apply { marginStart = c.dp(10) })
+        chatsPill.setOnClickListener { showChats() }
         val newBtn = Glass.iconButton(c, R.drawable.ic_plus, light).apply {
             setOnClickListener { ChatLog.newChat(); refreshChat() }
         }
-        val micBtn = Glass.iconButton(c, R.drawable.ic_mic, light).apply { setOnClickListener { toggleVoice() } }
-        mic = micBtn; setMicState(VoiceService.running)
-        val setBtn = Glass.iconButton(c, R.drawable.ic_sliders, light).apply {
-            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        }
-        bar.addView(wpBtn, LinearLayout.LayoutParams(c.dp(44), c.dp(44)))
-        bar.addView(title, LinearLayout.LayoutParams(0, c.dp(44), 1f).apply { marginStart = c.dp(8); marginEnd = c.dp(8) })
+        val wpBtn = Glass.iconButton(c, R.drawable.ic_image, light).apply { setOnClickListener { showWallpaperPicker() } }
+        bar.addView(chatsPill, LinearLayout.LayoutParams(0, c.dp(44), 1f).apply { marginEnd = c.dp(8) })
         bar.addView(newBtn, LinearLayout.LayoutParams(c.dp(44), c.dp(44)).apply { marginEnd = c.dp(8) })
-        bar.addView(micBtn, LinearLayout.LayoutParams(c.dp(44), c.dp(44)).apply { marginEnd = c.dp(8) })
-        bar.addView(setBtn, LinearLayout.LayoutParams(c.dp(44), c.dp(44)))
+        bar.addView(wpBtn, LinearLayout.LayoutParams(c.dp(44), c.dp(44)))
         col.addView(bar, LinearLayout.LayoutParams(M, W))
 
         val chatView = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(0, c.dp(8), 0, c.dp(8)) }
@@ -459,32 +512,33 @@ class MainActivity : AppCompatActivity() {
         }
         sendBtn = sendView
 
+        // плашка с прикреплённым фото или документом
         val thumb = ImageView(c).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-        val pendLabel = TextView(c).apply {
-            text = "Фото прикреплено. Задай вопрос или обработай его."; textSize = 13f; setTextColor(Glass.fg(light))
-        }
+        val pl = TextView(c).apply { textSize = 13f; setTextColor(Glass.fg(light)) }
         val editBtn = Glass.button(c, "Обработать", light).apply {
             textSize = 14f; setOnClickListener { pendingPhoto?.let { showPhotoLab(it) } }
         }
         val dropBtn = Glass.iconButton(c, R.drawable.ic_close, light).apply {
-            setOnClickListener { pendingPhoto = null; updatePending() }
+            setOnClickListener { pendingPhoto = null; pendingDoc = null; updatePending() }
         }
         val prow = LinearLayout(c).apply {
             gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE
             setPadding(c.dp(10), c.dp(8), c.dp(8), c.dp(8))
         }
         Glass.style(prow, light, 22, false)
-        prow.addView(thumb, LinearLayout.LayoutParams(c.dp(44), c.dp(44)))
-        prow.addView(pendLabel, LinearLayout.LayoutParams(0, W, 1f).apply { marginStart = c.dp(10); marginEnd = c.dp(8) })
+        prow.addView(thumb, LinearLayout.LayoutParams(c.dp(44), c.dp(44)).apply { marginEnd = c.dp(10) })
+        prow.addView(pl, LinearLayout.LayoutParams(0, W, 1f).apply { marginEnd = c.dp(8) })
         prow.addView(editBtn, LinearLayout.LayoutParams(W, c.dp(40)).apply { marginEnd = c.dp(6) })
         prow.addView(dropBtn, LinearLayout.LayoutParams(c.dp(40), c.dp(40)))
-        pendingRow = prow; pendingThumb = thumb; updatePending()
+        pendingRow = prow; pendingThumb = thumb; pendLabel = pl; pendEdit = editBtn; updatePending()
         col.addView(prow, LinearLayout.LayoutParams(M, W).apply { bottomMargin = c.dp(8) })
 
-        val clipBtn = Glass.iconButton(c, R.drawable.ic_clip, light).apply { setOnClickListener { pickPhoto.launch("image/*") } }
+        val clipBtn = Glass.iconButton(c, R.drawable.ic_clip, light).apply { setOnClickListener { attachMenu() } }
+        val pttBtn = Glass.iconButton(c, R.drawable.ic_mic, light).apply { setOnClickListener { startSpeech() } }
         val barIn = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
         barIn.addView(clipBtn, LinearLayout.LayoutParams(c.dp(48), c.dp(48)).apply { marginEnd = c.dp(8) })
         barIn.addView(input, LinearLayout.LayoutParams(0, W, 1f).apply { marginEnd = c.dp(8) })
+        barIn.addView(pttBtn, LinearLayout.LayoutParams(c.dp(48), c.dp(48)).apply { marginEnd = c.dp(8) })
         barIn.addView(sendView, LinearLayout.LayoutParams(c.dp(48), c.dp(48)))
         col.addView(barIn, LinearLayout.LayoutParams(M, W))
         body?.addView(col, FrameLayout.LayoutParams(M, M))
@@ -493,7 +547,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun suggestions(): View {
         val row = LinearLayout(c)
-        listOf("Реши пример: 15% от 840", "Нарисуй кота в космосе", "Открой настройки", "Поставь таймер на 5 минут").forEach { t ->
+        listOf("Реши пример: 15% от 840", "Нарисуй кота в космосе", "Открой настройки", "Поставь таймер на 5 минут",
+            "Сделай файл со списком покупок").forEach { t ->
             val b = Glass.button(c, t, light)
             b.textSize = 14f
             b.setOnClickListener { inputField?.setText(t); inputField?.setSelection(t.length) }
@@ -502,64 +557,324 @@ class MainActivity : AppCompatActivity() {
         return HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(row) }
     }
 
-    private fun refreshChat() {
-        val cv = chat ?: return
-        cv.removeAllViews()
-        val msgs = ChatLog.messages
-        if (msgs.isEmpty()) {
-            bubble(false, "Привет! Добавь свой ключ ИИ на вкладке «Ключ» (бесплатно: aistudio.google.com). Дальше я отвечу на вопрос, решу пример, опишу фото (скрепка слева), нарисую картинку, напишу HTML-страницу или игру (вкладка HTML) и смогу управлять телефоном: «открой Телеграм и напиши @user привет», «поставь будильник на 7:30». Перед отправкой и оплатой я спрошу тебя.")
-            cv.addView(suggestions(), LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(10) })
-        }
-        msgs.takeLast(100).forEach { bubble(it.mine, it.text, it.image) }
-        sendBtn?.setImageResource(if (ChatLog.running) R.drawable.ic_stop else R.drawable.ic_send)
-        titleBtn?.text = ChatLog.current().title.take(18).ifBlank { "GhostEyes" }
+    private fun nearBottom(): Boolean {
+        val sv = scroll ?: return true
+        val ch = sv.getChildAt(0) ?: return true
+        return ch.bottom - (sv.height + sv.scrollY) < c.dp(160)
     }
 
-    private fun bubble(mine: Boolean, text: String, image: Bitmap? = null) {
+    private fun scrollDown() { scroll?.post { scroll?.fullScroll(View.FOCUS_DOWN) } }
+
+    private fun refreshChat() {
+        val cv = chat ?: return
+        cv.removeAllViews(); rows.clear()
+        val msgs = ChatLog.messages
+        if (msgs.isEmpty()) {
+            addRow(ChatLog.Msg(false, "Привет! Добавь свой ключ ИИ на вкладке «Ключ» (бесплатно: aistudio.google.com). Дальше я отвечу на вопрос, решу пример, опишу фото или документ (скрепка слева), нарисую картинку, пришлю текстовый файл, напишу HTML-страницу или игру (вкладка HTML) и смогу управлять телефоном: «открой Телеграм и напиши @user привет», «поставь будильник на 7:30». Перед отправкой и оплатой я спрошу тебя."), false)
+            cv.addView(suggestions(), LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(10) })
+        }
+        msgs.takeLast(100).forEach { addRow(it) }
+        sendBtn?.setImageResource(if (ChatLog.running) R.drawable.ic_stop else R.drawable.ic_send)
+        titleBtn?.text = "Чаты · " + ChatLog.current().title.take(16).ifBlank { "новый" }
+        scrollDown()
+    }
+
+    // ---------- сообщение: текст, блоки кода, файлы и кнопки под ответом ----------
+    private fun addRow(m: ChatLog.Msg, footer: Boolean = true) {
+        val wrap = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
         val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
-        if (image != null) {
-            box.setPadding(c.dp(8), c.dp(8), c.dp(8), c.dp(8))
+        if (m.image != null) box.setPadding(c.dp(8), c.dp(8), c.dp(8), c.dp(8))
+        else box.setPadding(c.dp(14), c.dp(10), c.dp(14), c.dp(10))
+        val bodyView = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(bodyView, LinearLayout.LayoutParams(W, W))
+        renderBody(bodyView, m)
+        Glass.style(box, light, 20, m.mine)
+        wrap.addView(box, LinearLayout.LayoutParams(W, W))
+        if (footer && !m.mine && !m.status) wrap.addView(footerRow(m), LinearLayout.LayoutParams(W, W))
+        chat?.addView(wrap, LinearLayout.LayoutParams(W, W).apply {
+            gravity = if (m.mine) Gravity.END else Gravity.START; topMargin = c.dp(6)
+        })
+        rows[m] = bodyView
+    }
+
+    private fun splitFences(s: String): List<Seg> {
+        val out = mutableListOf<Seg>()
+        var rest = s
+        while (true) {
+            val i = rest.indexOf("```")
+            if (i < 0) { out += Seg(false, "", rest); break }
+            out += Seg(false, "", rest.substring(0, i))
+            val after = rest.substring(i + 3)
+            val nl = after.indexOf('\n')
+            val lang = if (nl >= 0) after.substring(0, nl).trim() else after.trim()
+            val start = if (nl >= 0) nl + 1 else after.length
+            val j = after.indexOf("```", start)
+            if (j < 0) { out += Seg(true, lang, after.substring(start).trimEnd('\n')); break }
+            out += Seg(true, lang, after.substring(start, j).trimEnd('\n'))
+            rest = after.substring(j + 3)
+        }
+        return out
+    }
+
+    private fun renderBody(bodyView: LinearLayout, m: ChatLog.Msg) {
+        bodyView.removeAllViews()
+        val maxW = (resources.displayMetrics.widthPixels * 0.78).toInt()
+        val img = m.image
+        if (img != null) {
             val iv = ImageView(c).apply {
-                setImageBitmap(image); adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER
+                setImageBitmap(img); adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_CENTER
                 maxWidth = (resources.displayMetrics.widthPixels * 0.7).toInt()
                 outlineProvider = object : ViewOutlineProvider() {
                     override fun getOutline(v: View, o: Outline) { o.setRoundRect(0, 0, v.width, v.height, c.dp(14).toFloat()) }
                 }
                 clipToOutline = true
-                setOnClickListener { toast(if (Pics.save(c, image)) "Сохранено в галерею" else "Не удалось сохранить") }
+                setOnClickListener { toast(if (Pics.save(c, img)) "Сохранено в галерею" else "Не удалось сохранить") }
             }
-            box.addView(iv, LinearLayout.LayoutParams(W, W))
-        } else {
-            box.setPadding(c.dp(14), c.dp(10), c.dp(14), c.dp(10))
+            bodyView.addView(iv, LinearLayout.LayoutParams(W, W))
         }
-        if (text.isNotEmpty()) {
-            box.addView(TextView(c).apply {
-                this.text = text; textSize = 16f; setTextColor(Glass.fg(light))
-                maxWidth = (resources.displayMetrics.widthPixels * 0.78).toInt()
-            }, LinearLayout.LayoutParams(W, W).apply { if (image != null) topMargin = c.dp(6) })
-            box.setOnLongClickListener { Actions.copy(c, text); toast("Скопировано"); true }   // долгое нажатие копирует текст
+        m.file?.let { name ->
+            bodyView.addView(label("Файл: $name", 13f, alpha = 0.8f).apply { gravity = Gravity.START }, LinearLayout.LayoutParams(W, W))
         }
-        Glass.style(box, light, 20, mine)
-        chat?.addView(box, LinearLayout.LayoutParams(W, W).apply {
-            gravity = if (mine) Gravity.END else Gravity.START; topMargin = c.dp(6)
+        splitFences(m.text).forEach { seg ->
+            if (seg.code && seg.lang.startsWith("file:")) {
+                bodyView.addView(fileCard(seg.lang.removePrefix("file:").trim().ifBlank { "file.txt" }, seg.text),
+                    LinearLayout.LayoutParams(W, W).apply { topMargin = c.dp(6); bottomMargin = c.dp(2) })
+            } else if (seg.code) {
+                bodyView.addView(codeBlock(seg), LinearLayout.LayoutParams(W, W).apply { topMargin = c.dp(6); bottomMargin = c.dp(2) })
+            } else if (seg.text.isNotBlank()) {
+                bodyView.addView(TextView(c).apply {
+                    text = seg.text.trim('\n'); textSize = if (m.status) 14f else 16f; setTextColor(Glass.fg(light))
+                    maxWidth = maxW; setTextIsSelectable(true)
+                }, LinearLayout.LayoutParams(W, W))
+            }
+        }
+    }
+
+    private val codeFg = Color.rgb(230, 237, 243)
+
+    private fun darkBox() = GradientDrawable().apply {
+        setColor(Color.argb(235, 24, 26, 32)); cornerRadius = c.dp(14).toFloat(); setStroke(c.dp(1), Color.argb(70, 255, 255, 255))
+    }
+
+    /** Блок кода с кнопкой «Копировать» */
+    private fun codeBlock(seg: Seg): View {
+        val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; background = darkBox() }
+        val head = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(c.dp(12), c.dp(2), c.dp(4), 0) }
+        head.addView(TextView(c).apply {
+            text = seg.lang.ifBlank { "код" }; textSize = 12f; setTextColor(Color.argb(170, 230, 237, 243))
+        }, LinearLayout.LayoutParams(0, W, 1f))
+        val copy = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(c.dp(8), c.dp(6), c.dp(8), c.dp(6)); isClickable = true }
+        copy.addView(ImageView(c).apply { setImageResource(R.drawable.ic_copy); setColorFilter(codeFg) }, LinearLayout.LayoutParams(c.dp(16), c.dp(16)))
+        copy.addView(TextView(c).apply { text = "Копировать"; textSize = 12f; setTextColor(codeFg) },
+            LinearLayout.LayoutParams(W, W).apply { marginStart = c.dp(4) })
+        copy.setOnClickListener { Actions.copy(c, seg.text); toast("Код скопирован") }
+        head.addView(copy)
+        box.addView(head, LinearLayout.LayoutParams(M, W))
+        box.addView(TextView(c).apply {
+            text = seg.text; typeface = Typeface.MONOSPACE; textSize = 13f; setTextColor(codeFg)
+            setPadding(c.dp(12), c.dp(2), c.dp(12), c.dp(10)); setTextIsSelectable(true)
+            maxWidth = (resources.displayMetrics.widthPixels * 0.74).toInt()
+        }, LinearLayout.LayoutParams(W, W))
+        return box
+    }
+
+    /** Файл от ИИ: можно сохранить в «Загрузки» или переслать */
+    private fun fileCard(name: String, text: String): View {
+        val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; background = darkBox(); setPadding(c.dp(12), c.dp(10), c.dp(12), c.dp(10)) }
+        val head = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(ImageView(c).apply { setImageResource(R.drawable.ic_file); setColorFilter(codeFg) }, LinearLayout.LayoutParams(c.dp(30), c.dp(30)))
+        val info = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+        info.addView(TextView(c).apply { this.text = name; textSize = 15f; setTextColor(codeFg); setTypeface(typeface, Typeface.BOLD) })
+        val n = text.toByteArray().size
+        info.addView(TextView(c).apply {
+            this.text = if (n < 1024) "$n Б" else "%.1f КБ".format(n / 1024.0); textSize = 12f; setTextColor(Color.argb(170, 230, 237, 243))
         })
-        scroll?.post { scroll?.fullScroll(View.FOCUS_DOWN) }
+        head.addView(info, LinearLayout.LayoutParams(W, W).apply { marginStart = c.dp(10) })
+        box.addView(head)
+        val preview = text.lines().take(6).joinToString("\n").take(300)
+        if (preview.isNotBlank()) box.addView(TextView(c).apply {
+            this.text = preview; typeface = Typeface.MONOSPACE; textSize = 12f; setTextColor(Color.argb(190, 230, 237, 243))
+            maxWidth = (resources.displayMetrics.widthPixels * 0.68).toInt(); maxLines = 6
+        }, LinearLayout.LayoutParams(W, W).apply { topMargin = c.dp(8) })
+        val row = LinearLayout(c)
+        row.addView(Glass.button(c, "Сохранить", false, backdrop = false).apply {
+            textSize = 14f
+            setOnClickListener { toast(if (Files.save(c, name, text) != null) "Сохранено: Загрузки/GhostEyes" else "Не удалось сохранить") }
+        }, LinearLayout.LayoutParams(0, c.dp(40), 1f).apply { marginEnd = c.dp(6) })
+        row.addView(Glass.button(c, "Поделиться", false, backdrop = false).apply {
+            textSize = 14f
+            setOnClickListener { if (!Files.share(c, name, text)) toast("Не удалось поделиться") }
+        }, LinearLayout.LayoutParams(0, c.dp(40), 1f))
+        box.addView(row, LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(10) })
+        return box
+    }
+
+    /** Кнопки под ответом: копировать, лайк, дизлайк, пожаловаться, поделиться; сколько думал ИИ */
+    private fun footerRow(m: ChatLog.Msg): LinearLayout {
+        val fg = Glass.fg(light)
+        val row = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(c.dp(2), c.dp(2), 0, 0) }
+        fun btn(res: Int): ImageView = ImageView(c).apply {
+            setImageResource(res); setColorFilter(fg); alpha = 0.6f
+            setPadding(c.dp(7), c.dp(7), c.dp(7), c.dp(7)); isClickable = true
+        }
+        val copy = btn(R.drawable.ic_copy)
+        val like = btn(R.drawable.ic_like)
+        val dislike = btn(R.drawable.ic_dislike)
+        val flag = btn(R.drawable.ic_flag)
+        val share = btn(R.drawable.ic_share)
+        fun paint() {
+            like.setColorFilter(if (m.fb == 1) ACCENT else fg); like.alpha = if (m.fb == 1) 1f else 0.6f
+            dislike.setColorFilter(if (m.fb == -1) ACCENT else fg); dislike.alpha = if (m.fb == -1) 1f else 0.6f
+            flag.setColorFilter(if (m.reported) Color.rgb(255, 69, 58) else fg); flag.alpha = if (m.reported) 1f else 0.6f
+        }
+        paint()
+        copy.setOnClickListener { Actions.copy(c, m.text); toast("Скопировано") }
+        like.setOnClickListener { m.fb = if (m.fb == 1) 0 else 1; paint(); ChatLog.update(m, m.text) }
+        dislike.setOnClickListener { m.fb = if (m.fb == -1) 0 else -1; paint(); ChatLog.update(m, m.text) }
+        flag.setOnClickListener { reportDialog(m) }
+        share.setOnClickListener {
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, m.text), "Поделиться"))
+        }
+        listOf(copy, like, dislike, flag, share).forEach { row.addView(it, LinearLayout.LayoutParams(c.dp(36), c.dp(36))) }
+        if (m.secs > 0f) {
+            row.addView(TextView(c).apply {
+                text = "думал " + (if (m.secs < 10f) "%.1f".format(m.secs) else "${m.secs.toInt()}") + " с"
+                textSize = 12f; setTextColor(fg); alpha = 0.55f
+            }, LinearLayout.LayoutParams(W, W).apply { marginStart = c.dp(6) })
+        }
+        return row
+    }
+
+    private fun reportDialog(m: ChatLog.Msg) {
+        val items = arrayOf("Неверный или вводящий в заблуждение ответ", "Вредный или неприемлемый ответ", "Ответ не по теме", "Другое")
+        android.app.AlertDialog.Builder(this).setTitle("Пожаловаться на ответ").setItems(items) { _, _ ->
+            m.reported = true; ChatLog.update(m, m.text); toast("Спасибо, жалоба сохранена")
+        }.setNegativeButton("Отмена", null).show()
     }
 
     private fun onSend(input: EditText) {
         if (ChatLog.running) { AgentService.instance?.stop(); return }
         val photo = pendingPhoto
+        val doc = pendingDoc
         var task = input.text.toString().trim()
         if (task.isEmpty() && photo != null) task = "Опиши это фото"
+        if (task.isEmpty() && doc != null) task = "Прочитай документ и кратко перескажи главное"
         if (task.isEmpty()) return
-        input.setText(""); pendingPhoto = null; updatePending()
+        input.setText(""); pendingPhoto = null; pendingDoc = null; updatePending()
         val svc = AgentService.instance
         if (svc == null) {
             ChatLog.add(true, task, photo)
-            ChatLog.add(false, "Служба GhostEyes выключена. Включи её в специальных возможностях (кнопка настроек сверху).")
+            ChatLog.add(false, "Служба GhostEyes выключена. Включи её в специальных возможностях.").status = true
             return
         }
-        svc.run(task, image = photo)
+        svc.run(task, image = photo, doc = doc)
+    }
+
+    // ---------- вкладка «Настройки» ----------
+    private fun switchRow(title: String, key: String, def: Boolean): View {
+        val row = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(c.dp(16), c.dp(10), c.dp(12), c.dp(10)) }
+        Glass.style(row, light, 22, false)
+        row.addView(label(title, 15f).apply { gravity = Gravity.START }, LinearLayout.LayoutParams(0, W, 1f).apply { marginEnd = c.dp(8) })
+        row.addView(Switch(c).apply {
+            isChecked = prefs.getBoolean(key, def)
+            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(key, on).apply() }
+        })
+        return row
+    }
+
+    private fun actionRow(title: String, go: () -> Unit): View {
+        val row = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(c.dp(16), c.dp(14), c.dp(16), c.dp(14)); isClickable = true }
+        Glass.style(row, light, 22, false)
+        row.addView(label(title, 15f).apply { gravity = Gravity.START }, LinearLayout.LayoutParams(0, W, 1f))
+        row.setOnClickListener { go() }
+        Glass.press(row)
+        return row
+    }
+
+    private fun addAccountDialog(done: () -> Unit) {
+        val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(c.dp(20), c.dp(8), c.dp(20), 0) }
+        fun field(h: String, pass: Boolean = false): EditText = EditText(c).apply {
+            hint = h
+            inputType = if (pass) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT
+            box.addView(this)
+        }
+        val s = field("Сервис (например: хостинг, Zoom, Яндекс)")
+        val l = field("Логин или почта")
+        val p = field("Пароль", true)
+        android.app.AlertDialog.Builder(this).setTitle("Новый аккаунт").setView(box)
+            .setPositiveButton("Сохранить") { _, _ ->
+                if (s.text.isNotBlank()) {
+                    Vault.put(c, Vault.Account(s.text.toString().trim(), l.text.toString().trim(), p.text.toString()))
+                    done(); toast("Сохранено")
+                }
+            }.setNegativeButton("Отмена", null).show()
+    }
+
+    private fun showSettings() {
+        val b = body ?: return
+        val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(c.dp(16), c.dp(8), c.dp(16), c.dp(8)) }
+        col.addView(label("Настройки", 20f, true).apply { gravity = Gravity.START })
+        fun add(v: View) = col.addView(v, LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(8) })
+        add(switchRow("Уведомление, когда ответ готов", "notify", true))
+        add(switchRow("Озвучивать ответы вслух", "tts", false))
+        add(switchRow("Режим озвучки: рассказывать, что делаю", "narrate", false))
+        add(actionRow("Скорость речи") {
+            val opts = arrayOf("Медленно", "Обычно", "Быстро", "Очень быстро")
+            val vals = intArrayOf(75, 100, 130, 160)
+            android.app.AlertDialog.Builder(this).setTitle("Скорость речи").setItems(opts) { _, i ->
+                prefs.edit().putInt("tts_rate", vals[i]).apply(); toast(opts[i])
+            }.show()
+        })
+        add(actionRow("Голосовой режим «Ghost Eyes» (вкл/выкл)") { toggleVoice() })
+        add(actionRow("Сменить обои чата") { showWallpaperPicker() })
+        add(actionRow("Специальные возможности Android") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        add(actionRow("Удалить все чаты") {
+            android.app.AlertDialog.Builder(this).setMessage("Удалить все чаты?").setPositiveButton("Удалить") { _, _ ->
+                ChatLog.chats.map { it.id }.forEach { ChatLog.delete(it) }; toast("Чаты удалены")
+            }.setNegativeButton("Отмена", null).show()
+        })
+        col.addView(label("Аккаунты для ИИ (только на телефоне, зашифрованы)", 16f, true).apply { gravity = Gravity.START },
+            LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(18) })
+        val accs = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+        fun renderAccs() {
+            accs.removeAllViews()
+            val list = Vault.all(c)
+            if (list.isEmpty()) accs.addView(label("Пока нет. ИИ видит только названия сервисов, а логин и пароль вводит приложение.", 14f, alpha = 0.6f).apply { gravity = Gravity.START })
+            list.forEach { a ->
+                val r = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(c.dp(14), c.dp(6), c.dp(6), c.dp(6)) }
+                Glass.style(r, light, 20, false)
+                r.addView(label(a.service + "\n" + a.login, 14f).apply { gravity = Gravity.START }, LinearLayout.LayoutParams(0, W, 1f))
+                r.addView(Glass.iconButton(c, R.drawable.ic_close, light).apply {
+                    setOnClickListener { Vault.remove(c, a.service); renderAccs() }
+                }, LinearLayout.LayoutParams(c.dp(36), c.dp(36)))
+                accs.addView(r, LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(6) })
+            }
+        }
+        renderAccs()
+        col.addView(accs, LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(6) })
+        col.addView(Glass.button(c, "Добавить аккаунт", light).apply { setOnClickListener { addAccountDialog { renderAccs() } } },
+            LinearLayout.LayoutParams(M, c.dp(48)).apply { topMargin = c.dp(8) })
+        col.addView(label("Память: что ИИ помнит о тебе", 16f, true).apply { gravity = Gravity.START },
+            LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(18) })
+        val mem = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+        fun renderMem() {
+            mem.removeAllViews()
+            val facts = Memory.all(c)
+            if (facts.isEmpty()) mem.addView(label("Пока пусто. Скажи ИИ: «запомни, что…»", 14f, alpha = 0.6f).apply { gravity = Gravity.START })
+            facts.forEachIndexed { i, f ->
+                val r = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(c.dp(14), c.dp(6), c.dp(6), c.dp(6)) }
+                Glass.style(r, light, 20, false)
+                r.addView(label(f, 14f).apply { gravity = Gravity.START }, LinearLayout.LayoutParams(0, W, 1f))
+                r.addView(Glass.iconButton(c, R.drawable.ic_close, light).apply {
+                    setOnClickListener { Memory.remove(c, i); renderMem() }
+                }, LinearLayout.LayoutParams(c.dp(36), c.dp(36)))
+                mem.addView(r, LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(6) })
+            }
+        }
+        renderMem()
+        col.addView(mem, LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(6) })
+        b.addView(ScrollView(c).apply { addView(col) }, FrameLayout.LayoutParams(M, M))
     }
 
     // ---------- список чатов ----------
