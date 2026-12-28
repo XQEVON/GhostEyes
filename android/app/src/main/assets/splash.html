@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>GhostEyes</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#05060c}
+body{background:linear-gradient(#05060c,#0d1230 48%,#1b2556);font-family:system-ui,sans-serif}
+#scene,#title{opacity:0;transition:opacity .35s}
+#scene{position:absolute;inset:0;width:100%;height:100%}
+#title{position:absolute;left:0;right:0;top:6%;text-align:center;color:#fff;pointer-events:none}
+#title .big{font-size:40px;font-weight:800;letter-spacing:1px;text-shadow:0 0 18px rgba(120,160,255,.85)}
+#title .big span{display:inline-block}
+#title .sub{margin-top:6px;font-size:17px;color:#cfe0ff}
+#skip{position:absolute;bottom:2.5%;left:0;right:0;text-align:center;color:#7d8cba;font-size:12px}
+#eyeball{transform-box:fill-box;transform-origin:center;animation:blink 4.2s infinite}
+#eyeBob{animation:bob 2.8s ease-in-out infinite}
+@keyframes blink{0%,92%,100%{transform:scaleY(1)}95%{transform:scaleY(.08)}}
+@keyframes bob{50%{transform:translateY(-8px)}}
+@keyframes tw{0%,100%{opacity:.25}50%{opacity:1}}
+@keyframes bl{0%,100%{opacity:.35}50%{opacity:1}}
+@keyframes fall{from{transform:translateY(-20px)}to{transform:translateY(680px)}}
+.star{animation:tw 2.4s infinite}
+.bulb{animation:bl 1.2s infinite}
+.flake{animation:fall 7s linear infinite}
+</style></head><body>
+<svg id="scene" viewBox="0 0 360 640" preserveAspectRatio="xMidYMax meet" xmlns="http://www.w3.org/2000/svg">
+ <defs>
+  <radialGradient id="glow"><stop offset="0" stop-color="#ffe9a0" stop-opacity=".95"/><stop offset="1" stop-color="#ffe9a0" stop-opacity="0"/></radialGradient>
+  <linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34c474"/><stop offset="1" stop-color="#14703c"/></linearGradient>
+ </defs>
+ <g id="stars"></g>
+ <circle cx="296" cy="96" r="24" fill="#f6f1d8"/><circle cx="306" cy="90" r="22" fill="#0e1433" opacity=".93"/>
+ <path d="M0 548 Q90 500 190 530 T360 512 L360 640 L0 640Z" fill="#8ea4de"/>
+ <path d="M0 575 Q110 535 210 562 T360 548 L360 640 L0 640Z" fill="#e6eeff"/>
+ <ellipse cx="86" cy="568" rx="40" ry="6" fill="#000" opacity=".22"/>
+ <g id="treeA"><g transform="translate(0,22)">
+  <rect x="222" y="498" width="20" height="38" rx="3" fill="#6b3f21"/>
+  <polygon points="146,508 318,508 232,392" fill="url(#g1)"/>
+  <polygon points="160,444 304,444 232,330" fill="url(#g1)"/>
+  <polygon points="174,380 290,380 232,266" fill="url(#g1)"/>
+  <polygon points="190,318 274,318 232,214" fill="url(#g1)"/>
+  <polygon points="218,236 246,236 232,214" fill="#fff" opacity=".9"/>
+  <g fill="none" stroke="#ffd36b" stroke-width="2" stroke-linecap="round">
+   <path d="M196 304 Q232 326 270 304"/><path d="M180 366 Q232 394 288 366"/>
+   <path d="M166 430 Q232 464 302 430"/><path d="M152 494 Q232 532 316 494"/>
+  </g>
+  <g id="bulbs"></g>
+  <g id="balls">
+   <circle cx="210" cy="350" r="6" fill="#e53935"/><circle cx="255" cy="352" r="6" fill="#ffca28"/>
+   <circle cx="222" cy="416" r="6" fill="#42a5f5"/><circle cx="262" cy="420" r="6" fill="#ec407a"/>
+   <circle cx="200" cy="478" r="6" fill="#ffca28"/><circle cx="246" cy="486" r="6" fill="#e53935"/>
+   <circle cx="282" cy="482" r="6" fill="#42a5f5"/><circle cx="232" cy="292" r="5" fill="#ec407a"/>
+   <circle cx="208" cy="348" r="1.6" fill="#fff"/><circle cx="253" cy="350" r="1.6" fill="#fff"/><circle cx="220" cy="414" r="1.6" fill="#fff"/>
+   <circle cx="260" cy="418" r="1.6" fill="#fff"/><circle cx="198" cy="476" r="1.6" fill="#fff"/><circle cx="244" cy="484" r="1.6" fill="#fff"/>
+  </g>
+  <g id="star" transform="translate(232,206)">
+   <circle id="starGlow" r="30" fill="url(#glow)"/>
+   <polygon points="0,-15 4.4,-5 15,-4.6 6.8,2.4 9.4,13 0,7.4 -9.4,13 -6.8,2.4 -15,-4.6 -4.4,-5" fill="#ffd54a" stroke="#ffb300" stroke-width="1"/>
+  </g>
+ </g></g>
+ <g id="gifts">
+  <g class="gift"><rect x="140" y="528" width="42" height="34" rx="3" fill="#e53935"/><rect x="156" y="528" width="10" height="34" fill="#ffd54a"/><rect x="140" y="541" width="42" height="9" fill="#ffd54a"/><path d="M161 528 q-14 -14 -16 -2 q2 8 16 2 M161 528 q14 -14 16 -2 q-2 8 -16 2" fill="#ffd54a"/></g>
+  <g class="gift"><rect x="190" y="540" width="30" height="22" rx="3" fill="#1e88e5"/><rect x="202" y="540" width="6" height="22" fill="#fff"/><rect x="190" y="548" width="30" height="6" fill="#fff"/></g>
+  <g class="gift"><rect x="250" y="530" width="40" height="32" rx="3" fill="#8e24aa"/><rect x="266" y="530" width="8" height="32" fill="#f48fb1"/><rect x="250" y="542" width="40" height="8" fill="#f48fb1"/><path d="M270 530 q-13 -13 -15 -2 q2 7 15 2 M270 530 q13 -13 15 -2 q-2 7 -15 2" fill="#f48fb1"/></g>
+  <g class="gift"><rect x="296" y="545" width="30" height="17" rx="3" fill="#43a047"/><rect x="308" y="545" width="6" height="17" fill="#e53935"/></g>
+ </g>
+ <g id="eyeIn"><g id="eyeBob"><g transform="translate(26,352) scale(1.2)">
+  <g id="eyeball">
+   <path d="M6 58 Q50 18 94 58 Q50 98 6 58Z" fill="#fff" stroke="#1b2147" stroke-width="2.5"/>
+   <g id="iris"><circle cx="50" cy="58" r="17" fill="#3d8bff"/><circle cx="50" cy="58" r="17" fill="none" stroke="#1d4fb8" stroke-width="2"/><circle cx="50" cy="58" r="8" fill="#0a0d1c"/><circle cx="56" cy="52" r="3.2" fill="#fff"/></g>
+  </g>
+  <path d="M16 28 Q30 -8 72 2 Q98 10 97 36 L84 28Z" fill="#e53935"/>
+  <rect x="12" y="24" width="76" height="13" rx="6.5" fill="#fff"/>
+  <g id="pom"><circle cx="97" cy="39" r="8" fill="#fff"/></g>
+ </g></g></g>
+</svg>
+<div id="title"><div class="big">GhostEyes</div><div class="sub">С Новым 2027 годом!</div></div>
+<div id="skip">Нажми, чтобы пропустить</div>
+<script>
+(function () {
+  var NS = 'http://www.w3.org/2000/svg';
+  function mk(tag, at) { var e = document.createElementNS(NS, tag); for (var k in at) e.setAttribute(k, at[k]); return e; }
+  var i, j;
+  // звёзды
+  var stars = document.getElementById('stars');
+  for (i = 0; i < 48; i++) {
+    var s = mk('circle', { cx: Math.random() * 360, cy: Math.random() * 360, r: (0.5 + Math.random() * 1.2).toFixed(2), fill: '#fff', 'class': 'star' });
+    s.style.animationDelay = (Math.random() * 2.4) + 's'; stars.appendChild(s);
+  }
+  // гирлянда: лампочки вдоль кривых
+  var G = [[196, 304, 232, 326, 270, 304], [180, 366, 232, 394, 288, 366], [166, 430, 232, 464, 302, 430], [152, 494, 232, 532, 316, 494]];
+  var cols = ['#ff5252', '#ffd54a', '#4fc3f7', '#f48fb1', '#69f0ae'];
+  var bulbs = document.getElementById('bulbs');
+  G.forEach(function (g, gi) {
+    for (j = 0; j < 6; j++) {
+      var t = (j + 0.5) / 6, u = 1 - t;
+      var x = u * u * g[0] + 2 * u * t * g[2] + t * t * g[4], y = u * u * g[1] + 2 * u * t * g[3] + t * t * g[5];
+      var b = mk('circle', { cx: x, cy: y + 2, r: 3.6, fill: cols[(gi + j) % 5], 'class': 'bulb' });
+      b.style.animationDelay = (((gi * 6 + j) % 5) * 0.25) + 's'; bulbs.appendChild(b);
+    }
+  });
+  // снег
+  var snow = mk('g', { id: 'snow' }); document.getElementById('scene').appendChild(snow);
+  for (i = 0; i < 70; i++) {
+    var f = mk('circle', { cx: Math.random() * 360, cy: -10, r: (1 + Math.random() * 2.4).toFixed(1), fill: '#fff', opacity: (0.5 + Math.random() * 0.5).toFixed(2), 'class': 'flake' });
+    f.style.animationDuration = (5 + Math.random() * 6) + 's'; f.style.animationDelay = (-Math.random() * 8) + 's'; snow.appendChild(f);
+  }
+  // буквы названия
+  var big = document.querySelector('#title .big'), txt = big.textContent; big.innerHTML = '';
+  for (i = 0; i < txt.length; i++) { var sp = document.createElement('span'); sp.textContent = txt[i]; big.appendChild(sp); }
+
+  var finished = false, started = false;
+  function done() { if (finished) return; finished = true; if (window.Android && window.Android.done) window.Android.done(); }
+  function show() { document.getElementById('scene').style.opacity = 1; document.getElementById('title').style.opacity = 1; }
+
+  // Анимация на anime.js (если библиотека загрузилась). Без интернета остаются CSS-анимации.
+  function runAnime() {
+    if (started) return; started = true;
+    ['#stars circle', '#bulbs circle', '#snow circle'].forEach(function (q) {
+      document.querySelectorAll(q).forEach(function (e) { e.removeAttribute('class'); e.style.animation = 'none'; });
+    });
+    document.getElementById('eyeball').style.animation = 'none';
+    document.getElementById('eyeBob').style.animation = 'none';
+    anime.set(['#treeA', '.gift', '#eyeIn', '#bulbs circle', '#title .big span', '#title .sub'], { opacity: 0 });
+    show();
+    anime.timeline({ easing: 'easeOutCubic' })
+      .add({ targets: '#treeA', opacity: [0, 1], translateY: [70, 0], duration: 900, easing: 'easeOutBack' })
+      .add({ targets: '#bulbs circle', opacity: [0, 1], delay: anime.stagger(28), duration: 300 }, '-=350')
+      .add({ targets: '.gift', opacity: [0, 1], translateY: [-140, 0], delay: anime.stagger(140), duration: 800, easing: 'easeOutBounce' }, '-=200')
+      .add({ targets: '#eyeIn', opacity: [0, 1], translateX: [-170, 0], duration: 1000, easing: 'easeOutElastic(1, .7)' }, '-=500');
+    anime({ targets: '#title .big span', opacity: [0, 1], translateY: [-30, 0], delay: anime.stagger(70, { start: 500 }), duration: 700, easing: 'easeOutBack' });
+    anime({ targets: '#title .sub', opacity: [0, 1], translateY: [10, 0], delay: 1400, duration: 700 });
+    anime({ targets: '#stars circle', opacity: [0.25, 1], delay: anime.stagger(60), direction: 'alternate', loop: true, duration: 1200, easing: 'easeInOutSine' });
+    anime({ targets: '#starGlow', r: [24, 36], opacity: [0.5, 1], direction: 'alternate', loop: true, duration: 900, easing: 'easeInOutSine' });
+    setTimeout(function () {
+      anime({ targets: '#bulbs circle', opacity: [0.3, 1], delay: anime.stagger(110), direction: 'alternate', loop: true, duration: 600, easing: 'easeInOutSine' });
+      anime({ targets: '#eyeBob', translateY: [0, -9], direction: 'alternate', loop: true, duration: 1400, easing: 'easeInOutSine' });
+      anime({ targets: '#eyeball', scaleY: [1, 0.06, 1], duration: 260, loop: true, endDelay: 2400, easing: 'easeInOutQuad' });
+      anime({ targets: '#iris', translateX: [0, 6, -6, 0], duration: 3400, loop: true, easing: 'easeInOutSine' });
+      anime({ targets: '#pom', translateX: [0, 3, 0], translateY: [0, 4, 0], duration: 1100, loop: true, easing: 'easeInOutSine' });
+    }, 1900);
+    anime({
+      targets: '#snow circle',
+      translateY: function () { return [-20, 680]; },
+      translateX: function () { return anime.random(-30, 30); },
+      duration: function () { return anime.random(5000, 9000); },
+      delay: function () { return anime.random(0, 4000); },
+      easing: 'linear', loop: true
+    });
+  }
+
+  var sc = document.createElement('script');
+  sc.src = 'https://cdn.jsdelivr.net/npm/animejs@3.2.2/lib/anime.min.js';
+  sc.onload = function () { if (!started && window.anime) runAnime(); };
+  document.head.appendChild(sc);
+  setTimeout(function () { if (!started) { started = true; show(); } }, 1200);   // без anime.js: CSS-анимации
+  setTimeout(done, 5600);
+})();
+</script></body></html>
