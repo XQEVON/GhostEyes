@@ -64,6 +64,10 @@ class MainActivity : AppCompatActivity() {
     private var pendLabel: TextView? = null
     private var pendEdit: View? = null
     private val rows = HashMap<ChatLog.Msg, LinearLayout>()
+    private lateinit var snow: SnowView
+    private var splash: WebView? = null
+    private var pendingPage: String? = null
+    private var currentPageId: String? = null
 
     // ---------- выбор файлов и разрешения ----------
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -144,12 +148,23 @@ class MainActivity : AppCompatActivity() {
         root.addView(video, FrameLayout.LayoutParams(M, M))
         root.addView(scrim, FrameLayout.LayoutParams(M, M))
         root.addView(content, FrameLayout.LayoutParams(M, M))
+        snow = SnowView(c)
+        root.addView(snow, FrameLayout.LayoutParams(M, M))
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val i = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
             content.setPadding(i.left, i.top, i.right, i.bottom); insets
         }
         setContentView(root)
-        applyWallpaper(); route()
+        pendingPage = intent.getStringExtra("page_id")
+        applyWallpaper(); applySnow(); route()
+        if (b == null && pendingPage == null && prefs.getBoolean("splash", true)) showSplash()
+    }
+
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        setIntent(i)
+        pendingPage = i.getStringExtra("page_id")
+        if (pendingPage != null) route()
     }
 
     override fun onResume() {
@@ -175,6 +190,7 @@ class MainActivity : AppCompatActivity() {
     private fun route() {
         content.removeAllViews(); chat = null; body = null; onPermissions = false
         when {
+            pendingPage != null -> showMain()
             !accessibilityOn() -> showPermissions()
             prefs.getString("wp", null) == null -> showWallpaperPicker()
             else -> showMain()
@@ -197,6 +213,7 @@ class MainActivity : AppCompatActivity() {
         scrim.visibility = if (frame != null) View.VISIBLE else View.GONE
         WindowCompat.getInsetsController(window, bg).isAppearanceLightStatusBars = light
         rebuildBackdrop(frame)
+        snow.flakeColor = if (light) Color.rgb(140, 165, 205) else Color.WHITE
     }
 
     private fun videoFrame(f: File): Bitmap? = try {
@@ -260,6 +277,33 @@ class MainActivity : AppCompatActivity() {
         var s = 1
         while (o.outWidth / (s * 2) >= 1440) s *= 2
         return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = s })
+    }
+
+    // ---------- снег и новогодняя заставка ----------
+    private fun applySnow() {
+        snow.visibility = if (prefs.getBoolean("snow_app", true)) View.VISIBLE else View.GONE
+    }
+
+    private fun showSplash() {
+        if (splash != null) return
+        val wv = WebView(c)
+        wv.setBackgroundColor(Color.rgb(5, 6, 12))
+        wv.settings.javaScriptEnabled = true
+        wv.addJavascriptInterface(object {
+            @android.webkit.JavascriptInterface
+            fun done() { runOnUiThread { hideSplash() } }
+        }, "Android")
+        wv.setOnTouchListener { _, e -> if (e.action == android.view.MotionEvent.ACTION_UP) hideSplash(); true }
+        wv.loadUrl("file:///android_asset/splash.html")
+        root.addView(wv, FrameLayout.LayoutParams(M, M))
+        splash = wv
+        root.postDelayed({ hideSplash() }, 9000)   // страховка
+    }
+
+    private fun hideSplash() {
+        val wv = splash ?: return
+        splash = null
+        wv.animate().alpha(0f).setDuration(450).withEndAction { root.removeView(wv); wv.destroy() }.start()
     }
 
     // ---------- общие мелочи ----------
@@ -360,6 +404,7 @@ class MainActivity : AppCompatActivity() {
         shell.addView(buildTabBar(), LinearLayout.LayoutParams(M, W).apply { setMargins(c.dp(12), c.dp(4), c.dp(12), c.dp(10)) })
         content.addView(shell, FrameLayout.LayoutParams(M, M))
         selectTab(tab)
+        pendingPage?.let { id -> pendingPage = null; openPage(id) }
         if (!prefs.getBoolean("asked", false)) {          // один раз просим микрофон и уведомления
             prefs.edit().putBoolean("asked", true).apply()
             if (!micOn() || !notifOn()) askPerms.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
@@ -772,13 +817,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------- вкладка «Настройки» ----------
-    private fun switchRow(title: String, key: String, def: Boolean): View {
+    private fun switchRow(title: String, key: String, def: Boolean, onChange: () -> Unit = {}): View {
         val row = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(c.dp(16), c.dp(10), c.dp(12), c.dp(10)) }
         Glass.style(row, light, 22, false)
         row.addView(label(title, 15f).apply { gravity = Gravity.START }, LinearLayout.LayoutParams(0, W, 1f).apply { marginEnd = c.dp(8) })
         row.addView(Switch(c).apply {
             isChecked = prefs.getBoolean(key, def)
-            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(key, on).apply() }
+            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(key, on).apply(); onChange() }
         })
         return row
     }
@@ -826,9 +871,16 @@ class MainActivity : AppCompatActivity() {
                 prefs.edit().putInt("tts_rate", vals[i]).apply(); toast(opts[i])
             }.show()
         })
+        add(switchRow("Новогодняя заставка при запуске", "splash", true))
+        add(actionRow("Показать заставку сейчас") { showSplash() })
+        add(switchRow("Снег в приложении", "snow_app", true) { applySnow() })
+        add(switchRow("Снег поверх всех приложений", "snow_all", true) { AgentService.instance?.let { Extras.refresh(it) } })
+        add(switchRow("Глаз на экране (моргает)", "eye", true) { AgentService.instance?.let { Extras.refresh(it) } })
+        add(switchRow("Призрак ходит по экрану", "ghost", true) { AgentService.instance?.let { Extras.refresh(it) } })
         add(actionRow("Голосовой режим «Ghost Eyes» (вкл/выкл)") { toggleVoice() })
         add(actionRow("Сменить обои чата") { showWallpaperPicker() })
         add(actionRow("Специальные возможности Android") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        add(actionRow("Политика конфиденциальности") { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://ghosteyes-green.vercel.app/privacy"))) })
         add(actionRow("Удалить все чаты") {
             android.app.AlertDialog.Builder(this).setMessage("Удалить все чаты?").setPositiveButton("Удалить") { _, _ ->
                 ChatLog.chats.map { it.id }.forEach { ChatLog.delete(it) }; toast("Чаты удалены")
@@ -909,7 +961,80 @@ class MainActivity : AppCompatActivity() {
         b.addView(col, FrameLayout.LayoutParams(M, M))
     }
 
-    // ---------- вкладка «HTML»: создать и запустить ----------
+    // ---------- вкладка «HTML»: страницы, правка ИИ, значок на главном экране ----------
+    private fun pagesDir() = File(filesDir, "pages").apply { mkdirs() }
+
+    private fun pageList(): MutableList<Pair<String, String>> {
+        val arr = try { org.json.JSONArray(prefs.getString("pages", "[]")) } catch (e: Exception) { org.json.JSONArray() }
+        return MutableList(arr.length()) { i -> val o = arr.getJSONObject(i); o.getString("id") to o.getString("name") }
+    }
+
+    private fun savePageList(l: List<Pair<String, String>>) {
+        val arr = org.json.JSONArray()
+        l.forEach { arr.put(org.json.JSONObject().put("id", it.first).put("name", it.second)) }
+        prefs.edit().putString("pages", arr.toString()).apply()
+    }
+
+    private fun savePage(id: String?, name: String, html: String): String {
+        val pid = id ?: System.currentTimeMillis().toString()
+        File(pagesDir(), "$pid.html").writeText(html)
+        val l = pageList().filter { it.first != pid }.toMutableList()
+        l.add(0, pid to name)
+        savePageList(l)
+        return pid
+    }
+
+    private fun pageHtml(id: String) = try { File(pagesDir(), "$id.html").readText() } catch (e: Exception) { "" }
+    private fun pageName(id: String) = pageList().firstOrNull { it.first == id }?.second ?: "Страница"
+
+    private fun deletePage(id: String) {
+        File(pagesDir(), "$id.html").delete()
+        savePageList(pageList().filter { it.first != id })
+    }
+
+    private fun titleOf(html: String) = Regex("<title>(.*?)</title>", RegexOption.IGNORE_CASE).find(html)
+        ?.groupValues?.get(1)?.trim().orEmpty().ifBlank { "Страница" }.take(40)
+
+    private fun safeName(n: String) = n.filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == ' ' }
+        .trim().replace(' ', '_').ifBlank { "page" }
+
+    /** Значок страницы на главном экране: при нажатии она открывается в GhostEyes */
+    private fun pinPage(id: String, name: String) {
+        val intent = Intent(c, MainActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra("page_id", id)
+        val info = androidx.core.content.pm.ShortcutInfoCompat.Builder(c, "page_$id").setShortLabel(name.take(24))
+            .setIcon(androidx.core.graphics.drawable.IconCompat.createWithResource(c, R.mipmap.ic_launcher))
+            .setIntent(intent).build()
+        val ok = androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(c, info, null)
+        toast(if (ok) "Подтверди значок на главном экране" else "Лаунчер не поддерживает значки на экране")
+    }
+
+    private fun askName(def: String, done: (String) -> Unit) {
+        val e = EditText(c).apply { setText(def); setSelection(def.length); setPadding(c.dp(20), c.dp(12), c.dp(20), c.dp(12)) }
+        android.app.AlertDialog.Builder(this).setTitle("Название страницы").setView(e)
+            .setPositiveButton("Сохранить") { _, _ -> done(e.text.toString().trim().ifBlank { def }) }
+            .setNegativeButton("Отмена", null).show()
+    }
+
+    private fun openPage(id: String) {
+        val h = pageHtml(id)
+        if (h.isBlank()) { toast("Страница не найдена"); return }
+        currentPageId = id
+        selectTab(1)
+        showHtmlRun(h)
+    }
+
+    private fun pageMenu(id: String, name: String, refresh: () -> Unit) {
+        android.app.AlertDialog.Builder(this).setTitle(name)
+            .setItems(arrayOf("Запустить", "Поделиться файлом", "Значок на главный экран", "Удалить")) { _, i ->
+                when (i) {
+                    0 -> { currentPageId = id; showHtmlRun(pageHtml(id)) }
+                    1 -> if (!Files.share(c, safeName(name) + ".html", pageHtml(id))) toast("Не удалось поделиться")
+                    2 -> pinPage(id, name)
+                    3 -> { deletePage(id); if (currentPageId == id) currentPageId = null; refresh() }
+                }
+            }.show()
+    }
+
     private fun showHtml() {
         val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(c.dp(16), c.dp(8), c.dp(16), c.dp(4)) }
         col.addView(label("HTML: создай и запусти", 20f, true).apply { gravity = Gravity.START })
@@ -932,12 +1057,30 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.getString("html", ""))
         }
         Glass.style(code, light, 18, false)
+
+        // сохранённые страницы: нажать загрузить, удерживать меню (запустить, поделиться, значок на экран, удалить)
+        val saved = pageList()
+        if (saved.isNotEmpty()) {
+            val chips = LinearLayout(c)
+            saved.forEach { (id, name) ->
+                val b = Glass.button(c, name, light)
+                b.textSize = 14f
+                b.setOnClickListener { currentPageId = id; code.setText(pageHtml(id)); status.text = "Загружено: $name" }
+                b.setOnLongClickListener { pageMenu(id, name) { showHtml() }; true }
+                chips.addView(b, LinearLayout.LayoutParams(W, c.dp(40)).apply { marginEnd = c.dp(8) })
+            }
+            col.addView(HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(chips) },
+                LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(4) })
+        }
         col.addView(code, LinearLayout.LayoutParams(M, 0, 1f).apply { topMargin = c.dp(8) })
+
         val actions = LinearLayout(c)
         val run = Glass.button(c, "Запустить", light)
+        val save = Glass.button(c, "Сохранить", light)
         val clear = Glass.button(c, "Очистить", light)
         actions.addView(clear, LinearLayout.LayoutParams(0, c.dp(48), 1f).apply { marginEnd = c.dp(8) })
-        actions.addView(run, LinearLayout.LayoutParams(0, c.dp(48), 2f))
+        actions.addView(save, LinearLayout.LayoutParams(0, c.dp(48), 1.2f).apply { marginEnd = c.dp(8) })
+        actions.addView(run, LinearLayout.LayoutParams(0, c.dp(48), 1.6f))
         col.addView(actions, LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(8) })
 
         gen.setOnClickListener {
@@ -950,6 +1093,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val h = withContext(Dispatchers.IO) { Api.html(p, key) }
                     code.setText(h); prefs.edit().putString("html", h).apply()
+                    currentPageId = null
                     status.text = "Готово. Нажми «Запустить»"
                 } catch (e: Exception) {
                     status.text = ("Ошибка: " + e.message).take(140)
@@ -961,27 +1105,87 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putString("html", h).apply()
             if (h.isNotBlank()) showHtmlRun(h) else status.text = "Сначала создай или вставь код"
         }
-        clear.setOnClickListener { code.setText(""); prefs.edit().putString("html", "").apply() }
+        save.setOnClickListener {
+            val h = code.text.toString()
+            prefs.edit().putString("html", h).apply()
+            if (h.isBlank()) { status.text = "Сначала создай или вставь код"; return@setOnClickListener }
+            askName(currentPageId?.let { pageName(it) } ?: titleOf(h)) { n ->
+                currentPageId = savePage(currentPageId, n, h); toast("Сохранено"); showHtml()
+            }
+        }
+        clear.setOnClickListener { code.setText(""); currentPageId = null; prefs.edit().putString("html", "").apply() }
         body?.addView(col, FrameLayout.LayoutParams(M, M))
     }
 
+    /** Запуск страницы. Внизу строка: попроси ИИ изменить страницу, и она обновится. */
     private fun showHtmlRun(html: String) {
         val b = body ?: return
         b.removeAllViews(); chat = null
+        var cur = html
         val col = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(c.dp(12), c.dp(8), c.dp(12), c.dp(4)) }
         val head = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
         head.addView(Glass.iconButton(c, R.drawable.ic_back, light).apply { setOnClickListener { selectTab(1) } },
             LinearLayout.LayoutParams(c.dp(44), c.dp(44)))
         head.addView(label("Запуск", 20f, true).apply { gravity = Gravity.START },
             LinearLayout.LayoutParams(0, W, 1f).apply { marginStart = c.dp(12) })
+        val saveBtn = Glass.iconButton(c, R.drawable.ic_check, light).apply {
+            setOnClickListener {
+                askName(currentPageId?.let { pageName(it) } ?: titleOf(cur)) { n -> currentPageId = savePage(currentPageId, n, cur); toast("Сохранено") }
+            }
+        }
+        val shareBtn = Glass.iconButton(c, R.drawable.ic_share, light).apply {
+            setOnClickListener { if (!Files.share(c, safeName(titleOf(cur)) + ".html", cur)) toast("Не удалось поделиться") }
+        }
+        val pinBtn = Glass.iconButton(c, R.drawable.ic_home, light).apply {
+            setOnClickListener {
+                val id = currentPageId ?: savePage(null, titleOf(cur), cur).also { currentPageId = it }
+                pinPage(id, pageName(id))
+            }
+        }
+        head.addView(saveBtn, LinearLayout.LayoutParams(c.dp(44), c.dp(44)).apply { marginStart = c.dp(6) })
+        head.addView(shareBtn, LinearLayout.LayoutParams(c.dp(44), c.dp(44)).apply { marginStart = c.dp(6) })
+        head.addView(pinBtn, LinearLayout.LayoutParams(c.dp(44), c.dp(44)).apply { marginStart = c.dp(6) })
         col.addView(head, LinearLayout.LayoutParams(M, W))
         val wv = WebView(c)
         wv.settings.javaScriptEnabled = true
         wv.settings.allowFileAccess = false
         wv.settings.allowContentAccess = false
         wv.setBackgroundColor(Color.WHITE)
-        wv.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+        wv.loadDataWithBaseURL(null, cur, "text/html", "UTF-8", null)
         col.addView(wv, LinearLayout.LayoutParams(M, 0, 1f).apply { topMargin = c.dp(8) })
+
+        val status = label("", 12f, alpha = 0.7f).apply { gravity = Gravity.START }
+        col.addView(status, LinearLayout.LayoutParams(M, W).apply { topMargin = c.dp(4) })
+        val edit = EditText(c).apply {
+            hint = "Попроси ИИ изменить страницу…"; setHintTextColor(dim()); setTextColor(Glass.fg(light))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE; maxLines = 3
+            setPadding(c.dp(16), c.dp(10), c.dp(16), c.dp(10))
+        }
+        Glass.style(edit, light, 24, false)
+        val send = Glass.iconButton(c, R.drawable.ic_send, light)
+        send.setOnClickListener {
+            val p = edit.text.toString().trim()
+            if (p.isEmpty()) return@setOnClickListener
+            val key = geminiKey()
+            if (key.isBlank()) { status.text = "Сначала добавь ключ ИИ на вкладке «Ключ»"; return@setOnClickListener }
+            status.text = "ИИ правит страницу…"
+            ui.launch {
+                try {
+                    val h = withContext(Dispatchers.IO) { Api.html(p, key, cur) }
+                    cur = h
+                    wv.loadDataWithBaseURL(null, h, "text/html", "UTF-8", null)
+                    prefs.edit().putString("html", h).apply()
+                    currentPageId?.let { savePage(it, pageName(it), h) }
+                    edit.setText(""); status.text = "Готово"
+                } catch (e: Exception) {
+                    status.text = ("Ошибка: " + e.message).take(120)
+                }
+            }
+        }
+        val bar = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
+        bar.addView(edit, LinearLayout.LayoutParams(0, W, 1f).apply { marginEnd = c.dp(8) })
+        bar.addView(send, LinearLayout.LayoutParams(c.dp(48), c.dp(48)))
+        col.addView(bar, LinearLayout.LayoutParams(M, W))
         b.addView(col, FrameLayout.LayoutParams(M, M))
     }
 }
