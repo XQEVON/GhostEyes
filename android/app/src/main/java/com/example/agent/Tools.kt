@@ -193,37 +193,89 @@ class Tools(
         show(page("Громкость", { home() }, body))
     }
 
-    /** Личный ключ Gemini: у каждого человека свой лимит ИИ, независимо от других */
+    /** Какой ИИ использовать: сервис, модель и личный ключ. Всё хранится только на телефоне. */
     fun keyPage() {
-        val prefs = a.getSharedPreferences("ghosteyes", Context.MODE_PRIVATE)
         val dim = Color.argb(130, if (light) 0 else 255, if (light) 0 else 255, if (light) 0 else 255)
         val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
-        val state = lbl("", 15f).apply { alpha = 0.8f }
-        fun refresh() {
-            state.text = if (prefs.getString("gemkey", "").isNullOrBlank()) "Сейчас: ключа нет, ИИ не заработает" else "Сейчас: твой личный ключ"
-        }
-        refresh()
-        body.addView(lbl("У каждого человека свой лимит ИИ. Получи бесплатный ключ на aistudio.google.com (кнопка Get API key) и вставь сюда.", 15f))
-        body.addView(state, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
-        val input = EditText(a).apply {
-            hint = "Ключ ИИ"; setHintTextColor(dim); setTextColor(fg)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        var prov = Ai.provider(a)
+
+        fun field(h: String, pass: Boolean = false) = EditText(a).apply {
+            hint = h; setHintTextColor(dim); setTextColor(fg)
+            inputType = if (pass) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                        else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12))
-            setText(prefs.getString("gemkey", ""))
+            Glass.style(this, light, 22, false)
         }
-        Glass.style(input, light, 22, false)
-        body.addView(input, lp(MATCH, WRAP).apply { topMargin = a.dp(12) })
+
+        val chooser = Glass.button(a, "", light)
+        val hint = lbl("", 13f).apply { alpha = 0.8f }
+        val note = lbl("", 13f).apply { alpha = 0.65f }
+        val model = field("Модель")
+        val base = field("Адрес сервиса, например https://api.example.com/v1")
+        val key = field("Ключ", true)
+        val state = lbl("", 14f).apply { alpha = 0.85f }
+        val result = lbl("", 14f)
+
+        fun load() {
+            val p = Ai.preset(prov)
+            chooser.text = p.title
+            hint.text = p.hint
+            note.text = p.note
+            model.hint = if (p.model.isBlank()) "Название модели (обязательно)" else "Модель (по умолчанию ${p.model})"
+            model.setText(Ai.model(a, prov))
+            base.visibility = if (prov == "custom") View.VISIBLE else View.GONE
+            base.setText(Ai.base(a))
+            key.setText(Ai.key(a, prov))
+            state.text = if (Ai.key(a, prov).isBlank()) "Сейчас: ключа нет, ИИ не заработает" else "Сейчас: ключ сохранён"
+            result.text = ""
+        }
+
+        chooser.setOnClickListener {
+            val names = Ai.presets.map { it.title }.toTypedArray()
+            android.app.AlertDialog.Builder(a).setTitle("Какой ИИ использовать").setItems(names) { _, i ->
+                prov = Ai.presets[i].id
+                Ai.setProvider(a, prov)
+                load()
+            }.show()
+        }
+
+        fun saveAll() {
+            Ai.setKey(a, prov, key.text.toString().trim())
+            Ai.setModel(a, prov, model.text.toString().trim())
+            if (prov == "custom") Ai.setBase(a, base.text.toString().trim())
+            Ai.setProvider(a, prov)
+            state.text = if (key.text.isNullOrBlank()) "Сейчас: ключа нет, ИИ не заработает" else "Сейчас: ключ сохранён"
+        }
+
         val save = Glass.button(a, "Сохранить", light)
-        save.setOnClickListener {
-            prefs.edit().putString("gemkey", input.text.toString().trim()).apply()
-            refresh(); toast("Сохранено")
+        save.setOnClickListener { saveAll(); toast("Сохранено") }
+        val test = Glass.button(a, "Проверить", light)
+        test.setOnClickListener {
+            saveAll()
+            result.text = "Проверяю…"
+            Thread {
+                val r = Api.test()
+                a.runOnUiThread { result.text = r }
+            }.start()
         }
-        body.addView(save, lp(MATCH, a.dp(52)).apply { topMargin = a.dp(12) })
-        val clear = Glass.button(a, "Удалить ключ", light)
-        clear.setOnClickListener {
-            prefs.edit().remove("gemkey").apply(); input.setText(""); refresh(); toast("Удалено")
-        }
-        body.addView(clear, lp(MATCH, a.dp(52)).apply { topMargin = a.dp(8) })
+        val clear = Glass.button(a, "Удалить ключ этого сервиса", light)
+        clear.setOnClickListener { key.setText(""); Ai.setKey(a, prov, ""); load(); toast("Удалено") }
+
+        body.addView(lbl("Выбери ИИ. У каждого сервиса свой ключ и свой лимит; ключи не уходят никуда, кроме самого сервиса.", 14f))
+        body.addView(chooser, lp(MATCH, a.dp(52)).apply { topMargin = a.dp(10) })
+        body.addView(hint, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
+        body.addView(note, lp(MATCH, WRAP).apply { topMargin = a.dp(4) })
+        body.addView(model, lp(MATCH, WRAP).apply { topMargin = a.dp(12) })
+        body.addView(base, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
+        body.addView(key, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
+        body.addView(state, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
+        val row = LinearLayout(a)
+        row.addView(save, lp(0, a.dp(52), 1f).apply { marginEnd = a.dp(8) })
+        row.addView(test, lp(0, a.dp(52), 1f))
+        body.addView(row, lp(MATCH, WRAP).apply { topMargin = a.dp(12) })
+        body.addView(result, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
+        body.addView(clear, lp(MATCH, a.dp(48)).apply { topMargin = a.dp(8) })
+        load()
         show(page("Ключ ИИ", exit, ScrollView(a).apply { addView(body) }))
     }
 
