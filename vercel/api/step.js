@@ -5,7 +5,7 @@ Your reply MUST start with exactly one header line:
 [CHAT]
   then, on the next lines, your answer. Plain text. Code only inside triple-backtick fences. No markdown headings, no asterisks.
 [PHONE]
-  if the request needs the phone itself (open or use an app, message or call someone, alarm, timer, flashlight, volume, navigation, web search, settings, uninstall an app, read the screen, log in somewhere, upload a file, join a call). Nothing else after the header.
+  if the request needs the phone itself (open or use an app, message or call someone, alarm, timer, flashlight, volume, navigation, web search, settings, uninstall an app, read the screen). Nothing else after the header.
 [IMAGE] <detailed English prompt for an image generator> | <short caption in the user's language>
   if a NEW picture must be drawn or generated. Nothing else after this line.
 If a photo, a PDF or a document is attached, answer questions about it in [CHAT] mode. If the user asks to retouch the attached photo, say in [CHAT] that free AI retouching is not available and suggest the built-in editor (the "Обработать" button).
@@ -62,23 +62,95 @@ const RISKY = /\b(send|submit|pay|purchase|buy|checkout|order|donate|donation|gi
 const DIRECT = ['alarm', 'timer', 'torch', 'volume', 'web_search', 'navigate', 'dial', 'calc', 'copy', 'info', 'uninstall', 'open_url'];
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
-// основная модель и запасные: если одна перегружена (503), пробуем следующую
-const models = () => [process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash'];
+const clamp = (v) => Math.max(0, Math.min(1000, Number(v)));
 
-async function geminiFetch(kind, payload, key) {
+// ---------- ИИ-сервисы: Gemini, Claude, OpenAI, Groq, OpenRouter и любой OpenAI-совместимый ----------
+const PRESETS = {
+  gemini: { kind: 'gemini' },
+  anthropic: { kind: 'anthropic', base: 'https://api.anthropic.com', model: 'claude-haiku-5-5' },
+  openai: { kind: 'openai', base: 'https://api.openai.com/v1', model: 'gpt-5.4-mini', tokens: 'max_completion_tokens' },
+  groq: { kind: 'openai', base: 'https://api.groq.com/openai/v1', model: 'meta-llama/llama-4-scout-17b-16e-instruct' },
+  openrouter: { kind: 'openai', base: 'https://openrouter.ai/api/v1', model: 'openrouter/free' },
+  custom: { kind: 'openai', base: '', model: '' },
+};
+
+function makeCfg(h) {
+  const provider = String(h['x-provider'] || 'gemini').toLowerCase();
+  const p = PRESETS[provider];
+  if (!p) throw new Error('Неизвестный ИИ-сервис: ' + provider);
+  const c = {
+    provider,
+    kind: p.kind,
+    key: String(h['x-api-key'] || h['x-gemini-key'] || '').trim(),
+    base: p.base || '',
+    model: String(h['x-model'] || '').trim() || p.model || '',
+    tokens: p.tokens || 'max_tokens',
+  };
+  if (c.model && !/^[\w.\-:\/@]{1,120}$/.test(c.model)) throw new Error('Название модели написано неверно');
+  if (provider === 'custom') {
+    const u = String(h['x-base-url'] || '').trim().replace(/\/+$/, '');
+    let url;
+    try { url = new URL(u); } catch (e) { throw new Error('Неверный адрес сервиса (нужно https://…/v1)'); }
+    const host = url.hostname;
+    if (url.protocol !== 'https:' || !host.includes('.') || /^(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/i.test(host)) {
+      throw new Error('Адрес сервиса должен быть публичным (https://…)');
+    }
+    c.base = u;
+    if (!c.model) throw new Error('Для своего сервиса укажи название модели');
+  }
+  return c;
+}
+
+// Реплики разговора в одном формате: { role: 'user'|'assistant', text, images: [{mime, data}], pdf }
+function normalize(turns) {
+  const out = [];
+  for (const t of turns) {
+    if (!t || (!t.text && !(t.images || []).length && !t.pdf)) continue;
+    const last = out[out.length - 1];
+    if (last && last.role === t.role) {
+      last.text = (last.text ? last.text + '\n' : '') + (t.text || '');
+      last.images = (last.images || []).concat(t.images || []);
+      if (t.pdf) last.pdf = t.pdf;
+    } else out.push({ role: t.role, text: t.text || '', images: t.images || [], pdf: t.pdf });
+  }
+  while (out.length && out[0].role !== 'user') out.shift();
+  return out;
+}
+
+const hasImages = (turns) => turns.some((t) => (t.images || []).length);
+
+// --- Gemini ---
+const geminiModels = (m) => [...new Set([m || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash'])];
+
+function geminiBody(system, turns, gen) {
+  return {
+    systemInstruction: { parts: [{ text: system }] },
+    contents: turns.map((t) => ({
+      role: t.role === 'assistant' ? 'model' : 'user',
+      parts: [
+        ...(t.images || []).map((i) => ({ inlineData: { mimeType: i.mime, data: i.data } })),
+        ...(t.pdf ? [{ inlineData: { mimeType: 'application/pdf', data: t.pdf } }] : []),
+        { text: t.text || ' ' },
+      ],
+    })),
+    generationConfig: gen,
+  };
+}
+
+async function geminiFetch(kind, payload, c) {
   let last = '';
-  for (const model of models()) {
+  for (const model of geminiModels(c.model)) {                 // основная модель и запасные при перегрузке (503)
     for (let attempt = 0; attempt < 2; attempt++) {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:${kind}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.key },
         body: JSON.stringify(payload),
       });
       if (r.ok) return r;
       const t = (await r.text()).replace(/\s+/g, ' ').slice(0, 160);
       last = `Gemini ${r.status}: ${t}`;
-      if (r.status === 404) break;                                                  // нет такой модели: следующая
-      if (![429, 500, 502, 503, 504].includes(r.status)) throw new Error(last);     // неверный ключ и т.п.
+      if (r.status === 404) break;
+      if (![429, 500, 502, 503, 504].includes(r.status)) throw new Error(last);
       await sleep(attempt === 0 ? 600 : 1200);
     }
   }
@@ -87,14 +159,106 @@ async function geminiFetch(kind, payload, key) {
   throw new Error(last || 'ИИ недоступен');
 }
 
-async function gemini(system, parts, maxTokens, key, json = true) {
-  const r = await geminiFetch('generateContent', {
-    systemInstruction: { parts: [{ text: system }] },
-    contents: [{ role: 'user', parts }],
-    generationConfig: json ? { maxOutputTokens: maxTokens, responseMimeType: 'application/json' } : { maxOutputTokens: maxTokens },
-  }, key);
-  const j = await r.json();
-  return (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+// --- Claude и OpenAI-совместимые ---
+function friendly(c, status, t) {
+  if (status === 401 || status === 403) return `Ключ не подошёл (${c.provider}). Проверь его на вкладке «Ключ»`;
+  if (status === 402) return `На счёте сервиса ${c.provider} нет денег`;
+  if (status === 404) return `Модель «${c.model}» не найдена у сервиса ${c.provider}`;
+  if (status === 429) return 'Лимит запросов сервиса исчерпан: подожди минуту или до завтра';
+  if (status >= 500) return 'Сервис ИИ сейчас перегружен. Попробуй через минуту';
+  return `Ошибка ${status}: ${t}`.slice(0, 220);
+}
+
+function buildRequest(c, system, turns, maxTokens, stream, useImages) {
+  if (c.kind === 'anthropic') {
+    return {
+      url: c.base + '/v1/messages',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': c.key, 'anthropic-version': '2023-06-01' },
+      body: {
+        model: c.model, max_tokens: maxTokens, system, stream,
+        messages: turns.map((t) => ({
+          role: t.role,
+          content: [
+            ...(useImages ? (t.images || []).map((i) => ({ type: 'image', source: { type: 'base64', media_type: i.mime, data: i.data } })) : []),
+            ...(t.pdf ? [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: t.pdf } }] : []),
+            { type: 'text', text: t.text || ' ' },
+          ],
+        })),
+      },
+    };
+  }
+  const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + c.key };
+  if (c.provider === 'openrouter') { headers['HTTP-Referer'] = 'https://ghosteyes-green.vercel.app'; headers['X-Title'] = 'GhostEyes'; }
+  const messages = [{ role: 'system', content: system }];
+  for (const t of turns) {
+    const imgs = useImages ? (t.images || []) : [];
+    messages.push({
+      role: t.role,
+      content: imgs.length
+        ? [{ type: 'text', text: t.text || ' ' }, ...imgs.map((i) => ({ type: 'image_url', image_url: { url: `data:${i.mime};base64,${i.data}` } }))]
+        : (t.text || ' '),
+    });
+  }
+  const budget = c.provider === 'openai' ? maxTokens * 5 : maxTokens;   // у «думающих» моделей часть лимита уходит на размышление
+  return { url: c.base + '/chat/completions', headers, body: { model: c.model, messages, [c.tokens]: budget, stream } };
+}
+
+async function providerFetch(c, system, turns, maxTokens, stream) {
+  let useImages = true;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const q = buildRequest(c, system, turns, maxTokens, stream, useImages);
+    const r = await fetch(q.url, { method: 'POST', headers: q.headers, body: JSON.stringify(q.body) });
+    if (r.ok) return r;
+    const t = (await r.text()).replace(/\s+/g, ' ').slice(0, 240);
+    // модель без зрения: пробуем ещё раз без картинок
+    if ((r.status === 400 || r.status === 422) && useImages && hasImages(turns) && /image|vision|multimodal|modalit/i.test(t)) { useImages = false; continue; }
+    if ([429, 500, 502, 503, 504, 529].includes(r.status) && attempt < 2) { await sleep(900 * (attempt + 1)); continue; }
+    throw new Error(friendly(c, r.status, t));
+  }
+  throw new Error('ИИ недоступен');
+}
+
+// Обычный (не потоковый) ответ
+async function complete(c, system, turns, maxTokens, json = true) {
+  const t = normalize(turns);
+  if (c.kind === 'gemini') {
+    const gen = json ? { maxOutputTokens: maxTokens, responseMimeType: 'application/json' } : { maxOutputTokens: maxTokens };
+    const j = await (await geminiFetch('generateContent', geminiBody(system, t, gen), c)).json();
+    return (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+  }
+  const j = await (await providerFetch(c, system, t, maxTokens, false)).json();
+  if (c.kind === 'anthropic') return (j.content || []).map((b) => b.text || '').join('');
+  const m = j.choices?.[0]?.message?.content;
+  return Array.isArray(m) ? m.map((x) => x.text || '').join('') : (m || '');
+}
+
+// Потоковый ответ: onText вызывается по мере генерации
+async function streamText(c, system, turns, maxTokens, onText) {
+  const t = normalize(turns);
+  const r = c.kind === 'gemini'
+    ? await geminiFetch('streamGenerateContent?alt=sse', geminiBody(system, t, { maxOutputTokens: maxTokens }), c)
+    : await providerFetch(c, system, t, maxTokens, true);
+  const dec = new TextDecoder();
+  let buf = '';
+  for await (const chunk of r.body) {
+    buf += dec.decode(chunk, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (!data || data === '[DONE]') continue;
+      try {
+        const j = JSON.parse(data);
+        let x = '';
+        if (c.kind === 'gemini') x = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+        else if (c.kind === 'anthropic') x = j.type === 'content_block_delta' && j.delta?.type === 'text_delta' ? j.delta.text : '';
+        else x = j.choices?.[0]?.delta?.content || '';
+        if (x) onText(x);
+      } catch (e) { /* неполная строка */ }
+    }
+  }
 }
 
 const parse = (raw) => {
@@ -104,82 +268,60 @@ const parse = (raw) => {
 module.exports = async (req, res) => {
   if (req.method !== 'POST') return res.status(405).end();
   // Регистрации нет. Общего ключа нет: ИИ работает только по личному ключу пользователя (у каждого свой лимит)
-  const key = String(req.headers['x-gemini-key'] || '').trim();
   const body = req.body || {};
-  if (!key) {
-    const msg = 'Нужен свой ключ ИИ: вкладка «Ключ» внизу (бесплатно на aistudio.google.com)';
+  let c;
+  try {
+    c = makeCfg(req.headers);
+    if (!c.key) throw new Error('Нужен ключ ИИ: вкладка «Ключ» внизу');
+  } catch (e) {
+    const msg = String(e.message || e);
     if (body.phase === 'chat') {
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       return res.status(200).end('\u0001ERR ' + msg);
     }
     return res.status(200).json({ action: 'done', args: { summary: msg } });
   }
-  if (body.phase === 'chat') return chat(body, key, res);
-  if (body.phase === 'html') return res.status(200).json(await html(body, key));
-  res.status(200).json(await step(body, key));
+  if (body.phase === 'chat') return chat(body, c, res);
+  if (body.phase === 'html') return res.status(200).json(await html(body, c));
+  res.status(200).json(await step(body, c));
 };
 
 // Ответ ИИ идёт потоком: буквы появляются по мере генерации. Первая строка: [CHAT] / [PHONE] / [IMAGE] ...
-async function chat(s, key, res) {
+async function chat(s, c, res) {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('X-Accel-Buffering', 'no');
   try {
-    const contents = [];
+    const turns = [];
     for (const h of (s.history || []).slice(-12)) {
-      contents.push({ role: h.m ? 'user' : 'model', parts: [{ text: String(h.t || '').slice(0, 2000) }] });
+      turns.push({ role: h.m ? 'user' : 'assistant', text: String(h.t || '').slice(0, 2000) });
     }
-    const parts = [];
-    if (s.image_b64) parts.push({ inlineData: { mimeType: 'image/jpeg', data: s.image_b64 } });
-    if (s.pdf_b64) parts.push({ inlineData: { mimeType: 'application/pdf', data: s.pdf_b64 } });
-    let text = `Request: ${s.task}`;
-    if (s.doc_text) text = `Attached document "${s.doc_name || 'file'}":\n"""\n${String(s.doc_text).slice(0, 60000)}\n"""\n\n` + text;
-    parts.push({ text });
-    contents.push({ role: 'user', parts });
+    const last = { role: 'user', text: `Request: ${s.task}`, images: [], pdf: s.pdf_b64 || undefined };
+    if (s.image_b64) last.images.push({ mime: 'image/jpeg', data: s.image_b64 });
+    if (s.doc_text) last.text = `Attached document "${s.doc_name || 'file'}":\n"""\n${String(s.doc_text).slice(0, 60000)}\n"""\n\n` + last.text;
+    turns.push(last);
     const facts = Array.isArray(s.memory) ? s.memory.slice(-40) : [];
     const sys = CHAT_SYSTEM + (facts.length ? '\nKnown facts about the user:\n' + facts.map((m) => '- ' + String(m).slice(0, 200)).join('\n') : '');
-    const r = await geminiFetch('streamGenerateContent?alt=sse', {
-      systemInstruction: { parts: [{ text: sys }] },
-      contents,
-      generationConfig: { maxOutputTokens: 4096 },
-    }, key);
-    const dec = new TextDecoder();
-    let buf = '';
-    for await (const chunk of r.body) {
-      buf += dec.decode(chunk, { stream: true });
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim();
-        buf = buf.slice(i + 1);
-        if (!line.startsWith('data:')) continue;
-        try {
-          const j = JSON.parse(line.slice(5));
-          const t = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
-          if (t) res.write(t);
-        } catch (e) { /* неполная строка */ }
-      }
-    }
+    await streamText(c, sys, turns, 4096, (x) => res.write(x));
   } catch (e) {
-    res.write('\u0001ERR ' + String(e.message || e).slice(0, 160));
+    res.write('\u0001ERR ' + String(e.message || e).slice(0, 200));
   }
   res.end();
 }
 
 // HTML-страница или игра по описанию; если передан base, ИИ правит существующую страницу
-async function html(s, key) {
+async function html(s, c) {
   try {
     const edit = s.base && String(s.base).trim();
     const text = edit ? `CURRENT PAGE:\n${s.base}\n\nINSTRUCTION: ${s.task}` : String(s.task || '');
-    let t = await gemini(edit ? HTML_EDIT_SYSTEM : HTML_SYSTEM, [{ text }], 8192, key, false);
+    let t = await complete(c, edit ? HTML_EDIT_SYSTEM : HTML_SYSTEM, [{ role: 'user', text }], 8192, false);
     t = t.replace(/^\s*```(?:html)?\s*/i, '').replace(/\s*```\s*$/, '').trim();
     if (!t) throw new Error('Пустой ответ ИИ');
     return { action: 'html', args: { html: t } };
   } catch (e) {
-    return { action: 'done', args: { summary: String(e.message || e).slice(0, 160) } };
+    return { action: 'done', args: { summary: String(e.message || e).slice(0, 200) } };
   }
 }
-
-const clamp = (v) => Math.max(0, Math.min(1000, Number(v)));
 
 const BATCH_OK = ['type_text', 'send', 'login', 'swipe', 'back', 'home', 'open_app', 'wait', 'done', ...DIRECT];
 
@@ -225,20 +367,19 @@ function convert(a, uiList) {
 }
 
 // Один шаг управления телефоном (возможно, из нескольких действий)
-async function step(s, key) {
+async function step(s, c) {
   const uiList = s.ui || [];
   const ui = uiList.map((e) => `[${e.i}] ${e.k} "${e.t}"`).join('\n') || '(empty screen)';
   const hist = (s.history || []).slice(-14).map((h, i) => `${i + 1}. ${h}`).join('\n') || '(none)';
   const sparse = uiList.length < 4 ? '\nNOTE: the element list is almost empty, rely on the screenshot and use tap_xy.' : '';
   const user = `Task: ${s.task}\nCurrent app: ${s.current_app}\nSaved account names: ${JSON.stringify(s.accounts || [])}\n\nPrevious actions:\n${hist}\n\nScreen elements:\n${ui}${sparse}`;
-  const parts = [];
-  if (s.screenshot_b64) parts.push({ inlineData: { mimeType: 'image/jpeg', data: s.screenshot_b64 } });
-  parts.push({ text: user });
+  const turn = { role: 'user', text: user, images: [] };
+  if (s.screenshot_b64) turn.images.push({ mime: 'image/jpeg', data: s.screenshot_b64 });
   let raw = '';
   try {
-    raw = await gemini(SYSTEM, parts, 700, key);
+    raw = await complete(c, SYSTEM, [turn], 700, true);
   } catch (e) {
-    return { action: 'done', args: { summary: String(e.message || e).slice(0, 160) } };
+    return { action: 'done', args: { summary: String(e.message || e).slice(0, 200) } };
   }
   const a = parse(raw);
   const list = Array.isArray(a.actions) && a.actions.length ? a.actions : [a];
