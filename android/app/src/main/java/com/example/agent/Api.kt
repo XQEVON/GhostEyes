@@ -14,13 +14,24 @@ object Api {
         .readTimeout(java.time.Duration.ofSeconds(120))
         .callTimeout(java.time.Duration.ofSeconds(150)).build()
 
+    /** В заголовках допустимы только обычные символы */
+    private fun clean(s: String) = s.filter { it.code in 33..126 }
+
     private fun post(body: JSONObject, key: String): Request {
         val b = Request.Builder().url("$BASE_URL/agent/step")
-        if (key.isNotBlank()) b.header("X-Gemini-Key", key.trim())
+        val c = Ai.ctx()
+        if (c != null) {
+            val p = Ai.provider(c)
+            b.header("X-Provider", p)
+            val m = clean(Ai.effectiveModel(c))
+            if (m.isNotEmpty()) b.header("X-Model", m)
+            if (p == "custom") b.header("X-Base-Url", clean(Ai.base(c)))
+        }
+        if (key.isNotBlank()) b.header("X-Api-Key", clean(key))
         return b.post(body.toString().toRequestBody("application/json".toMediaType())).build()
     }
 
-    /** Регистрации нет. key: личный ключ Gemini пользователя, у каждого свой лимит ИИ. */
+    /** Регистрации нет. key: личный ключ выбранного ИИ-сервиса, у каждого свой лимит. */
     fun step(body: JSONObject, key: String): JSONObject {
         http.newCall(post(body, key)).execute().use {
             if (!it.isSuccessful) error("HTTP ${it.code}")
@@ -41,6 +52,16 @@ object Api {
             }
         }
     }
+
+    /** Проверка ключа и модели: короткий запрос, возвращает понятный результат */
+    fun test(): String = try {
+        val c = Ai.ctx() ?: error("нет контекста")
+        val sb = StringBuilder()
+        chat(JSONObject().put("phase", "chat").put("task", "Ответь одним словом: работает"), Ai.key(c)) { sb.append(it) }
+        val t = sb.toString()
+        if (t.startsWith("\u0001ERR")) "Ошибка: " + t.removePrefix("\u0001ERR").trim()
+        else "✓ Работает. Ответ ИИ: " + t.replace(Regex("^\\s*\\[CHAT]\\s*"), "").trim().take(60)
+    } catch (e: Exception) { "Ошибка: " + (e.message ?: "нет связи") }
 
     /** ИИ пишет HTML-страницу по описанию; если передан base, правит существующую страницу */
     fun html(prompt: String, key: String, base: String = ""): String {
