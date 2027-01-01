@@ -193,11 +193,12 @@ class Tools(
         show(page("Громкость", { home() }, body))
     }
 
-    /** Какой ИИ использовать: сервис, модель и личный ключ. Всё хранится только на телефоне. */
+    /** Ключ ИИ: выбери сервис (или просто вставь ключ, сервис определится сам). Модель подбирается автоматически. */
     fun keyPage() {
         val dim = Color.argb(130, if (light) 0 else 255, if (light) 0 else 255, if (light) 0 else 255)
         val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
         var prov = Ai.provider(a)
+        var advOpen = false
 
         fun field(h: String, pass: Boolean = false) = EditText(a).apply {
             hint = h; setHintTextColor(dim); setTextColor(fg)
@@ -210,20 +211,37 @@ class Tools(
         val chooser = Glass.button(a, "", light)
         val hint = lbl("", 13f).apply { alpha = 0.8f }
         val note = lbl("", 13f).apply { alpha = 0.65f }
-        val model = field("Модель")
+        val key = field("Вставь ключ сюда", true)
+        val tierBtn = Glass.button(a, "", light)
+        val tierNote = lbl("", 13f).apply { alpha = 0.7f }
+        val advBtn = Glass.button(a, "Дополнительно", light)
+        val model = field("Модель вручную (обычно не нужно)")
         val base = field("Адрес сервиса, например https://api.example.com/v1")
-        val key = field("Ключ", true)
         val state = lbl("", 14f).apply { alpha = 0.85f }
         val result = lbl("", 14f)
 
-        fun load() {
+        fun tierTitle() = Ai.tiers.firstOrNull { it.first == Ai.tier(a) }?.second ?: Ai.tiers[0].second
+
+        fun info() {
             val p = Ai.preset(prov)
             chooser.text = p.title
             hint.text = p.hint
             note.text = p.note
-            model.hint = if (p.model.isBlank()) "Название модели (обязательно)" else "Модель (по умолчанию ${p.model})"
+            val tiers = Ai.hasTiers(prov)
+            tierBtn.visibility = if (tiers) View.VISIBLE else View.GONE
+            tierNote.visibility = if (tiers) View.VISIBLE else View.GONE
+            tierBtn.text = "Качество: " + tierTitle()
+            tierNote.text = Ai.tierNote(prov, Ai.tier(a)) + ". Если модели нет у вашего ключа, возьмётся следующая подходящая."
+            val custom = prov == "custom"
+            advBtn.visibility = if (custom) View.GONE else View.VISIBLE
+            model.visibility = if (custom || advOpen) View.VISIBLE else View.GONE
+            base.visibility = if (custom) View.VISIBLE else View.GONE
+            model.hint = if (custom) "Модель (можно пусто: подберётся из списка сервиса)" else "Модель вручную (обычно не нужно)"
+        }
+
+        fun load() {
+            info()
             model.setText(Ai.model(a, prov))
-            base.visibility = if (prov == "custom") View.VISIBLE else View.GONE
             base.setText(Ai.base(a))
             key.setText(Ai.key(a, prov))
             state.text = if (Ai.key(a, prov).isBlank()) "Сейчас: ключа нет, ИИ не заработает" else "Сейчас: ключ сохранён"
@@ -239,19 +257,37 @@ class Tools(
             }.show()
         }
 
-        fun saveAll() {
-            Ai.setKey(a, prov, key.text.toString().trim())
+        // вставил ключ: сервис определяется по его началу
+        key.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, af: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val d = Ai.detect(s?.toString()?.trim().orEmpty())
+                if (d != null && d != prov) {
+                    prov = d
+                    Ai.setProvider(a, prov)
+                    info()
+                    result.text = "Определён сервис: " + Ai.preset(prov).title
+                }
+            }
+        })
+
+        tierBtn.setOnClickListener {
+            val order = Ai.tiers.map { it.first }
+            Ai.setTier(a, order[(order.indexOf(Ai.tier(a)) + 1) % order.size])
+            info()
+        }
+        advBtn.setOnClickListener { advOpen = !advOpen; info() }
+
+        val save = Glass.button(a, "Сохранить и проверить", light)
+        save.setOnClickListener {
+            val k = key.text.toString().trim()
+            Ai.setKey(a, prov, k)
             Ai.setModel(a, prov, model.text.toString().trim())
             if (prov == "custom") Ai.setBase(a, base.text.toString().trim())
             Ai.setProvider(a, prov)
-            state.text = if (key.text.isNullOrBlank()) "Сейчас: ключа нет, ИИ не заработает" else "Сейчас: ключ сохранён"
-        }
-
-        val save = Glass.button(a, "Сохранить", light)
-        save.setOnClickListener { saveAll(); toast("Сохранено") }
-        val test = Glass.button(a, "Проверить", light)
-        test.setOnClickListener {
-            saveAll()
+            state.text = if (k.isBlank()) "Сейчас: ключа нет, ИИ не заработает" else "Сейчас: ключ сохранён"
+            if (k.isBlank()) { result.text = "Сначала вставь ключ"; return@setOnClickListener }
             result.text = "Проверяю…"
             Thread {
                 val r = Api.test()
@@ -261,18 +297,18 @@ class Tools(
         val clear = Glass.button(a, "Удалить ключ этого сервиса", light)
         clear.setOnClickListener { key.setText(""); Ai.setKey(a, prov, ""); load(); toast("Удалено") }
 
-        body.addView(lbl("Выбери ИИ. У каждого сервиса свой ключ и свой лимит; ключи не уходят никуда, кроме самого сервиса.", 14f))
+        body.addView(lbl("Вставь ключ, и всё заработает: сервис определится по ключу, а модель подберётся сама. Ключ лежит только на телефоне.", 14f))
         body.addView(chooser, lp(MATCH, a.dp(52)).apply { topMargin = a.dp(10) })
         body.addView(hint, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
         body.addView(note, lp(MATCH, WRAP).apply { topMargin = a.dp(4) })
-        body.addView(model, lp(MATCH, WRAP).apply { topMargin = a.dp(12) })
+        body.addView(key, lp(MATCH, WRAP).apply { topMargin = a.dp(12) })
+        body.addView(tierBtn, lp(MATCH, a.dp(48)).apply { topMargin = a.dp(10) })
+        body.addView(tierNote, lp(MATCH, WRAP).apply { topMargin = a.dp(4) })
+        body.addView(advBtn, lp(MATCH, a.dp(44)).apply { topMargin = a.dp(8) })
+        body.addView(model, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
         body.addView(base, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
-        body.addView(key, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
         body.addView(state, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
-        val row = LinearLayout(a)
-        row.addView(save, lp(0, a.dp(52), 1f).apply { marginEnd = a.dp(8) })
-        row.addView(test, lp(0, a.dp(52), 1f))
-        body.addView(row, lp(MATCH, WRAP).apply { topMargin = a.dp(12) })
+        body.addView(save, lp(MATCH, a.dp(52)).apply { topMargin = a.dp(10) })
         body.addView(result, lp(MATCH, WRAP).apply { topMargin = a.dp(8) })
         body.addView(clear, lp(MATCH, a.dp(48)).apply { topMargin = a.dp(8) })
         load()
