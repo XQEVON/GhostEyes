@@ -5,7 +5,7 @@ Your reply MUST start with exactly one header line:
 [CHAT]
   then, on the next lines, your answer. Plain text. Code only inside triple-backtick fences. No markdown headings, no asterisks.
 [PHONE]
-  if the request needs the phone itself (open or use an app, message or call someone, alarm, timer, flashlight, volume, navigation, web search, settings, uninstall an app, read the screen). Nothing else after the header.
+  if the request needs the phone itself (open or use an app, message or call someone, alarm, timer, flashlight, volume, navigation, web search, settings, uninstall an app, read the screen, log in somewhere, upload a file, join a call). Nothing else after the header.
 [IMAGE] <detailed English prompt for an image generator> | <short caption in the user's language>
   if a NEW picture must be drawn or generated. Nothing else after this line.
 If a photo, a PDF or a document is attached, answer questions about it in [CHAT] mode. If the user asks to retouch the attached photo, say in [CHAT] that free AI retouching is not available and suggest the built-in editor (the "Обработать" button).
@@ -74,6 +74,19 @@ const PRESETS = {
   custom: { kind: 'openai', base: '', model: '' },
 };
 
+// Модели подбираются сами: пробуем по порядку, пока одна не подойдёт к ключу
+const TIERS = {
+  anthropic: { fast: ['claude-haiku-5-5'], smart: ['claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-haiku-5-5'], max: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'] },
+  openai: { fast: ['gpt-5.4-mini', 'gpt-5.4-nano'], smart: ['gpt-5.4', 'gpt-5.4-mini'], max: ['gpt-5.4', 'gpt-5.4-mini'] },
+  gemini: {
+    fast: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash'],
+    smart: ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'],
+    max: ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'],
+  },
+  groq: { fast: ['meta-llama/llama-4-scout-17b-16e-instruct'] },
+  openrouter: { fast: ['openrouter/free'] },
+};
+
 function makeCfg(h) {
   const provider = String(h['x-provider'] || 'gemini').toLowerCase();
   const p = PRESETS[provider];
@@ -83,10 +96,15 @@ function makeCfg(h) {
     kind: p.kind,
     key: String(h['x-api-key'] || h['x-gemini-key'] || '').trim(),
     base: p.base || '',
-    model: String(h['x-model'] || '').trim() || p.model || '',
     tokens: p.tokens || 'max_tokens',
   };
-  if (c.model && !/^[\w.\-:\/@]{1,120}$/.test(c.model)) throw new Error('Название модели написано неверно');
+  const explicit = String(h['x-model'] || '').trim();
+  if (explicit && !/^[\w.\-:\/@]{1,120}$/.test(explicit)) throw new Error('Название модели написано неверно');
+  const tier = ['fast', 'smart', 'max'].includes(String(h['x-tier'])) ? String(h['x-tier']) : 'fast';
+  const chains = TIERS[provider] || {};
+  c.tier = tier;
+  c.models = explicit ? [explicit, ...(provider === 'gemini' ? TIERS.gemini.fast : [])] : (chains[tier] || chains.fast || []);
+  c.model = c.models[0] || '';
   if (provider === 'custom') {
     const u = String(h['x-base-url'] || '').trim().replace(/\/+$/, '');
     let url;
@@ -96,7 +114,6 @@ function makeCfg(h) {
       throw new Error('Адрес сервиса должен быть публичным (https://…)');
     }
     c.base = u;
-    if (!c.model) throw new Error('Для своего сервиса укажи название модели');
   }
   return c;
 }
@@ -120,8 +137,6 @@ function normalize(turns) {
 const hasImages = (turns) => turns.some((t) => (t.images || []).length);
 
 // --- Gemini ---
-const geminiModels = (m) => [...new Set([m || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash'])];
-
 function geminiBody(system, turns, gen) {
   return {
     systemInstruction: { parts: [{ text: system }] },
@@ -139,14 +154,14 @@ function geminiBody(system, turns, gen) {
 
 async function geminiFetch(kind, payload, c) {
   let last = '';
-  for (const model of geminiModels(c.model)) {                 // основная модель и запасные при перегрузке (503)
+  for (const model of c.models) {                 // выбранная модель и запасные (если нет доступа или перегрузка)
     for (let attempt = 0; attempt < 2; attempt++) {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:${kind}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': c.key },
         body: JSON.stringify(payload),
       });
-      if (r.ok) return r;
+      if (r.ok) { if (c.onModel) c.onModel(model); return r; }
       const t = (await r.text()).replace(/\s+/g, ' ').slice(0, 160);
       last = `Gemini ${r.status}: ${t}`;
       if (r.status === 404) break;
@@ -203,7 +218,7 @@ function buildRequest(c, system, turns, maxTokens, stream, useImages) {
   return { url: c.base + '/chat/completions', headers, body: { model: c.model, messages, [c.tokens]: budget, stream } };
 }
 
-async function providerFetch(c, system, turns, maxTokens, stream) {
+async function providerFetchOne(c, system, turns, maxTokens, stream) {
   let useImages = true;
   for (let attempt = 0; attempt < 3; attempt++) {
     const q = buildRequest(c, system, turns, maxTokens, stream, useImages);
@@ -213,9 +228,43 @@ async function providerFetch(c, system, turns, maxTokens, stream) {
     // модель без зрения: пробуем ещё раз без картинок
     if ((r.status === 400 || r.status === 422) && useImages && hasImages(turns) && /image|vision|multimodal|modalit/i.test(t)) { useImages = false; continue; }
     if ([429, 500, 502, 503, 504, 529].includes(r.status) && attempt < 2) { await sleep(900 * (attempt + 1)); continue; }
-    throw new Error(friendly(c, r.status, t));
+    const err = new Error(friendly(c, r.status, t));
+    err.modelMissing = r.status === 404 || ((r.status === 400 || r.status === 403 || r.status === 422) &&
+      /model/i.test(t) && /(not found|does not exist|unknown|invalid|not supported|unsupported|access|permission)/i.test(t));
+    throw err;
   }
   throw new Error('ИИ недоступен');
+}
+
+// Для «своего» сервиса модель выбирается из списка, который он сам отдаёт
+const _disc = new Map();
+async function discoverModel(c) {
+  const hit = _disc.get(c.base);
+  if (hit && Date.now() - hit.t < 600000) return hit.m;
+  const r = await fetch(c.base + '/models', { headers: { Authorization: 'Bearer ' + c.key } });
+  if (!r.ok) throw new Error(friendly(c, r.status, ''));
+  const j = await r.json();
+  const ids = (j.data || j.models || []).map((x) => x.id || x.name).filter(Boolean);
+  const bad = /embed|whisper|tts|image|moderation|rerank|audio|guard|transcribe/i;
+  const good = ids.filter((x) => !bad.test(x));
+  const pick = good.find((x) => /(chat|instruct|mini|flash|turbo|small)/i.test(x)) || good[0] || ids[0];
+  if (!pick) throw new Error('Сервис не вернул список моделей: укажи модель вручную («Дополнительно»)');
+  _disc.set(c.base, { m: pick, t: Date.now() });
+  return pick;
+}
+
+// Пробуем модели по очереди, пока одна не подойдёт
+async function providerFetch(c, system, turns, maxTokens, stream) {
+  const models = c.models.length ? c.models : [await discoverModel(c)];
+  let lastErr = null;
+  for (const model of models) {
+    try {
+      const r = await providerFetchOne({ ...c, model }, system, turns, maxTokens, stream);
+      if (c.onModel) c.onModel(model);
+      return r;
+    } catch (e) { lastErr = e; if (!e.modelMissing) throw e; }
+  }
+  throw lastErr || new Error('ИИ недоступен');
 }
 
 // Обычный (не потоковый) ответ
@@ -291,6 +340,7 @@ async function chat(s, c, res) {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('X-Accel-Buffering', 'no');
+  c.onModel = (m) => { try { res.setHeader('X-Used-Model', m); } catch (e) { /* уже отправлено */ } };
   try {
     const turns = [];
     for (const h of (s.history || []).slice(-12)) {
