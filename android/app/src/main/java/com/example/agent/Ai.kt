@@ -28,6 +28,28 @@ object Ai {
             "Подходит DeepSeek, Mistral, Together и любые сервисы с таким же интерфейсом, как у OpenAI.")
     )
 
+    val tiers = listOf("fast" to "Быстро и дёшево", "smart" to "Умнее", "max" to "Максимум качества")
+
+    fun hasTiers(p: String) = p == "anthropic" || p == "openai" || p == "gemini"
+
+    /** Что стоит за уровнем качества (модель подбирается сама, при отсутствии берётся следующая подходящая) */
+    fun tierNote(p: String, t: String): String = when (p) {
+        "anthropic" -> when (t) { "smart" -> "Claude Sonnet 5.6: умнее, но дороже"; "max" -> "Claude Opus 5.6: самый сильный, дорого и медленнее"; else -> "Claude Haiku 5.5: быстро и дёшево" }
+        "openai" -> when (t) { "fast" -> "GPT-5.4 mini: быстро и дёшево"; else -> "GPT-5.4: умнее, но дороже" }
+        "gemini" -> when (t) { "smart" -> "Gemini Flash: умнее, лимиты строже"; "max" -> "Новейший Gemini Flash из доступных вашему ключу"; else -> "Gemini Flash-Lite: бесплатно и быстро" }
+        else -> ""
+    }
+
+    /** Сервис определяется по началу ключа: вставил ключ, и выбирать ничего не нужно */
+    fun detect(key: String): String? = when {
+        key.startsWith("sk-ant-") -> "anthropic"
+        key.startsWith("sk-or-") -> "openrouter"
+        key.startsWith("AIza") -> "gemini"
+        key.startsWith("gsk_") -> "groq"
+        key.startsWith("sk-") -> "openai"
+        else -> null
+    }
+
     fun preset(id: String) = presets.firstOrNull { it.id == id } ?: presets[0]
 
     /** Контекст приложения: служба и экран пользуются одними настройками */
@@ -51,9 +73,12 @@ object Ai {
         return if (p == "gemini") s.getString("gemkey", "").orEmpty() else ""
     }
 
+    /** Модель, вписанная вручную («Дополнительно»). Если пусто, сервер выбирает модель сам. */
     fun model(c: Context, p: String = provider(c)): String = sp(c).getString("model_$p", "").orEmpty()
 
-    fun effectiveModel(c: Context): String = model(c).ifBlank { preset(provider(c)).model }
+    fun tier(c: Context): String = sp(c).getString("tier", "fast") ?: "fast"
+
+    fun setTier(c: Context, t: String) { sp(c).edit().putString("tier", t).apply() }
 
     fun base(c: Context): String = sp(c).getString("base", "").orEmpty()
 
