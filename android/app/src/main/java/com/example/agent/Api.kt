@@ -14,6 +14,9 @@ object Api {
         .readTimeout(java.time.Duration.ofSeconds(120))
         .callTimeout(java.time.Duration.ofSeconds(150)).build()
 
+    /** Какую модель сервер выбрал в последний раз */
+    @Volatile var lastModel = ""
+
     /** В заголовках допустимы только обычные символы */
     private fun clean(s: String) = s.filter { it.code in 33..126 }
 
@@ -23,8 +26,9 @@ object Api {
         if (c != null) {
             val p = Ai.provider(c)
             b.header("X-Provider", p)
-            val m = clean(Ai.effectiveModel(c))
+            val m = clean(Ai.model(c))              // пусто: модель выберет сервер
             if (m.isNotEmpty()) b.header("X-Model", m)
+            b.header("X-Tier", Ai.tier(c))
             if (p == "custom") b.header("X-Base-Url", clean(Ai.base(c)))
         }
         if (key.isNotBlank()) b.header("X-Api-Key", clean(key))
@@ -43,6 +47,7 @@ object Api {
     fun chat(body: JSONObject, key: String, onChunk: (String) -> Unit) {
         http.newCall(post(body, key)).execute().use { r ->
             if (!r.isSuccessful) error("HTTP ${r.code}")
+            lastModel = r.header("X-Used-Model").orEmpty()
             val reader = java.io.InputStreamReader(r.body!!.byteStream(), Charsets.UTF_8)
             val cb = CharArray(2048)
             while (true) {
@@ -60,7 +65,7 @@ object Api {
         chat(JSONObject().put("phase", "chat").put("task", "Ответь одним словом: работает"), Ai.key(c)) { sb.append(it) }
         val t = sb.toString()
         if (t.startsWith("\u0001ERR")) "Ошибка: " + t.removePrefix("\u0001ERR").trim()
-        else "✓ Работает. Ответ ИИ: " + t.replace(Regex("^\\s*\\[CHAT]\\s*"), "").trim().take(60)
+        else "✓ Работает" + (if (lastModel.isNotBlank()) " (модель: $lastModel)" else "") + ". Ответ ИИ: " + t.replace(Regex("^\\s*\\[CHAT]\\s*"), "").trim().take(60)
     } catch (e: Exception) { "Ошибка: " + (e.message ?: "нет связи") }
 
     /** ИИ пишет HTML-страницу по описанию; если передан base, правит существующую страницу */
